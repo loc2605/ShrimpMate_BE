@@ -269,12 +269,10 @@ export class AlertsService {
     // 4. Phát sự kiện WebSocket tức thì tới màn hình SCADA
     this.eventsGateway.broadcastAlert(targetAlert as any);
 
-    // 5. Nếu mức độ CRITICAL, kích hoạt gửi Email & SMS khẩn cấp qua NotificationsService
-    if (targetAlert.severity === AlertSeverity.CRITICAL) {
-      this.notificationsService.notifyCriticalAlert(targetAlert).catch((err) => {
-        this.logger.error('Lỗi khi gửi thông báo khẩn cấp cho alert:', err);
-      });
-    }
+    // 5. Gửi Email thông báo cho mọi mức độ cảnh báo (SMS chỉ gửi khi CRITICAL bên trong NotificationsService)
+    this.notificationsService.notifyAlert(targetAlert, { broadcast: false }).catch((err) => {
+      this.logger.error('Lỗi khi gửi thông báo cho alert:', err);
+    });
 
     return targetAlert;
   }

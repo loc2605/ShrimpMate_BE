@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -16,16 +17,37 @@ export class DeviceHealthService {
     private readonly deviceRepository: Repository<Device>,
     private readonly eventsGateway: EventsGateway,
     private readonly alertsService: AlertsService,
+    @Optional() private readonly configService?: ConfigService,
   ) {}
 
+  private resolveStaleTimeoutSeconds(): number {
+    const envSeconds = process.env.DEVICE_STALE_TIMEOUT_SECONDS;
+    if (envSeconds) {
+      const parsed = Number.parseInt(envSeconds, 10);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+
+    const envMinutes = process.env.DEVICE_STALE_TIMEOUT_MINUTES;
+    if (envMinutes) {
+      const parsedMin = Number.parseInt(envMinutes, 10);
+      if (Number.isFinite(parsedMin) && parsedMin > 0) return parsedMin * 60;
+    }
+
+    return this.configService?.get<number>('device.staleTimeoutSeconds', 30) ?? 30;
+  }
+
   /**
-   * Quét định kỳ mỗi phút: Phát hiện các thiết bị (Sensor / Feeder) đã quá thời gian không gửi tín hiệu
+   * Quét định kỳ mỗi 10 giây: Phát hiện các thiết bị (Sensor / Feeder) đã quá thời gian không gửi tín hiệu
    * Tự động chuyển trạng thái sang OFFLINE và gửi thông báo cảnh báo tới người nuôi
    */
-  @Cron(CronExpression.EVERY_MINUTE)
+  @Cron(CronExpression.EVERY_10_SECONDS)
   async handleDeviceHeartbeatCheck(): Promise<void> {
-    const staleMinutes = parseInt(process.env.DEVICE_STALE_TIMEOUT_MINUTES || '15', 10);
-    const staleThreshold = new Date(Date.now() - staleMinutes * 60 * 1000);
+    const staleSeconds = this.resolveStaleTimeoutSeconds();
+    const staleThreshold = new Date(Date.now() - staleSeconds * 1000);
+    const staleLabel =
+      staleSeconds >= 60 && staleSeconds % 60 === 0
+        ? `${staleSeconds / 60} phút`
+        : `${staleSeconds} giây`;
 
     try {
       const staleDevices = await this.deviceRepository
@@ -42,7 +64,7 @@ export class DeviceHealthService {
       }
 
       this.logger.warn(
-        `[DeviceHealth] Phát hiện ${staleDevices.length} thiết bị không gửi tín hiệu > ${staleMinutes} phút. Tiến hành chuyển sang OFFLINE...`,
+        `[DeviceHealth] Phát hiện ${staleDevices.length} thiết bị không gửi tín hiệu > ${staleLabel}. Tiến hành chuyển sang OFFLINE...`,
       );
 
       for (const dev of staleDevices) {
@@ -57,7 +79,7 @@ export class DeviceHealthService {
           status: DeviceStatus.OFFLINE,
           pondId: dev.pondId,
           lastSeenAt: dev.lastSeenAt,
-          reason: `Không nhận được tín hiệu quá ${staleMinutes} phút`,
+          reason: `Không nhận được tín hiệu quá ${staleLabel}`,
         });
 
         // Nếu thiết bị đang được gán vào ao nuôi, kích hoạt cảnh báo hệ thống
@@ -68,12 +90,12 @@ export class DeviceHealthService {
             deviceId: dev.id,
             type: 'DEVICE_OFFLINE',
             severity: AlertSeverity.WARNING,
-            message: `Thiết bị [${dev.name}] (${dev.deviceUid}) tại ao "${pondName}" mất kết nối quá ${staleMinutes} phút. Trạng thái đã chuyển sang OFFLINE.`,
+            message: `Thiết bị [${dev.name}] (${dev.deviceUid}) tại ao "${pondName}" mất kết nối quá ${staleLabel}. Trạng thái đã chuyển sang OFFLINE.`,
             metadata: {
               deviceUid: dev.deviceUid,
               deviceType: dev.type,
               lastSeenAt: dev.lastSeenAt,
-              staleMinutes,
+              staleSeconds,
             },
           });
         }

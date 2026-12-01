@@ -1,4 +1,13 @@
-import { normalizeMqttTelemetryTimestamp } from './mqtt.service';
+import { ConfigService } from '@nestjs/config';
+import { Test, TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { Device } from '../database/entities/device.entity';
+import { FeedingRecord } from '../database/entities/feeding-record.entity';
+import { AlertSeverity, DeviceStatus, DeviceType } from '../database/entities/enums';
+import { AlertsService } from '../modules/alerts/alerts.service';
+import { EventsGateway } from '../modules/events/events.gateway';
+import { TelemetryService } from '../modules/telemetry/telemetry.service';
+import { MqttService, normalizeMqttTelemetryTimestamp } from './mqtt.service';
 
 describe('normalizeMqttTelemetryTimestamp', () => {
   const receivedAt = new Date('2026-11-27T15:36:10.000Z');
@@ -64,5 +73,91 @@ describe('normalizeMqttTelemetryTimestamp', () => {
     expect(result.measuredAt).toBe(receivedAt.toISOString());
     expect(result.adjusted).toBe(true);
     expect(result.clockSkewMs).toBeNull();
+  });
+});
+
+describe('MqttService heartbeat offline LWT handling', () => {
+  let service: MqttService;
+  let deviceRepository: { findOne: jest.Mock; save: jest.Mock };
+  let eventsGateway: { broadcastDeviceStatus: jest.Mock };
+  let alertsService: { createAlert: jest.Mock };
+
+  beforeEach(async () => {
+    deviceRepository = {
+      findOne: jest.fn(),
+      save: jest.fn(async (dev) => dev),
+    };
+    eventsGateway = { broadcastDeviceStatus: jest.fn() };
+    alertsService = { createAlert: jest.fn().mockResolvedValue({}) };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        MqttService,
+        { provide: ConfigService, useValue: { get: jest.fn() } },
+        { provide: TelemetryService, useValue: {} },
+        { provide: getRepositoryToken(Device), useValue: deviceRepository },
+        { provide: getRepositoryToken(FeedingRecord), useValue: {} },
+        { provide: EventsGateway, useValue: eventsGateway },
+        { provide: AlertsService, useValue: alertsService },
+      ],
+    }).compile();
+
+    service = module.get<MqttService>(MqttService);
+  });
+
+  it('marks device OFFLINE and raises alert immediately when heartbeat reports offline status', async () => {
+    const onlineDevice = {
+      id: 'dev-1',
+      deviceUid: 'ESP32-01',
+      name: 'Trạm cảm biến Ao 1',
+      type: DeviceType.SENSOR_NODE,
+      status: DeviceStatus.ONLINE,
+      pondId: 'pond-1',
+      pond: { id: 'pond-1', name: 'Ao 1' },
+      lastSeenAt: new Date(),
+    };
+    deviceRepository.findOne.mockResolvedValueOnce(onlineDevice);
+
+    await (service as any).processHeartbeatMessage('shrimpmate/devices/ESP32-01/heartbeat', {
+      status: 'offline',
+      timestamp: new Date().toISOString(),
+    });
+
+    expect(onlineDevice.status).toBe(DeviceStatus.OFFLINE);
+    expect(deviceRepository.save).toHaveBeenCalledWith(onlineDevice);
+    expect(eventsGateway.broadcastDeviceStatus).toHaveBeenCalledWith(
+      'dev-1',
+      expect.objectContaining({ status: DeviceStatus.OFFLINE }),
+    );
+    expect(alertsService.createAlert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pondId: 'pond-1',
+        deviceId: 'dev-1',
+        type: 'DEVICE_OFFLINE',
+        severity: AlertSeverity.WARNING,
+      }),
+    );
+  });
+
+  it('does not create duplicate alert when device is already OFFLINE', async () => {
+    const offlineDevice = {
+      id: 'dev-1',
+      deviceUid: 'ESP32-01',
+      name: 'Trạm cảm biến Ao 1',
+      type: DeviceType.SENSOR_NODE,
+      status: DeviceStatus.OFFLINE,
+      pondId: 'pond-1',
+      pond: { id: 'pond-1', name: 'Ao 1' },
+      lastSeenAt: new Date(),
+    };
+    deviceRepository.findOne.mockResolvedValueOnce(offlineDevice);
+
+    await (service as any).processHeartbeatMessage('shrimpmate/devices/ESP32-01/heartbeat', {
+      deviceUid: 'ESP32-01',
+      status: 'offline',
+      timestamp: new Date().toISOString(),
+    });
+
+    expect(alertsService.createAlert).not.toHaveBeenCalled();
   });
 });

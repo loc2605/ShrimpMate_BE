@@ -4,6 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { IsNull, Repository } from 'typeorm';
 import nodemailer, { type Transporter } from 'nodemailer';
 import { Alert } from '../../database/entities/alert.entity';
+import { AlertSeverity } from '../../database/entities/enums';
 import { Pond } from '../../database/entities/pond.entity';
 import { User } from '../../database/entities/user.entity';
 import { FarmerAssignment } from '../../database/entities/farmer-assignment.entity';
@@ -45,21 +46,24 @@ export class NotificationsService {
   }
 
   /**
-   * Phát thông báo khẩn cấp khi có Alert mức độ CRITICAL hoặc sự cố vận hành
+   * Phát thông báo cảnh báo cho mọi mức độ (MONITORING, WARNING, CRITICAL).
+   * Email được gửi cho tất cả cảnh báo; SMS chỉ gửi khi mức độ CRITICAL.
    */
-  async notifyCriticalAlert(alert: Alert) {
-    // 1. Luôn phát WebSocket tức thì tới màn hình SCADA
-    this.eventsGateway.broadcastAlert({
-      id: alert.id,
-      pondId: alert.pondId,
-      type: alert.type,
-      severity: alert.severity,
-      message: alert.message,
-      status: alert.status,
-      triggeredAt: alert.triggeredAt,
-    });
+  async notifyAlert(alert: Alert, options?: { broadcast?: boolean }) {
+    const shouldBroadcast = options?.broadcast ?? true;
+    if (shouldBroadcast) {
+      this.eventsGateway.broadcastAlert({
+        id: alert.id,
+        pondId: alert.pondId,
+        type: alert.type,
+        severity: alert.severity,
+        message: alert.message,
+        status: alert.status,
+        triggeredAt: alert.triggeredAt,
+      });
+    }
 
-    // 2. Tìm thông tin ao và trang trại
+    // Tìm thông tin ao và trang trại
     const pond = await this.pondRepository.findOne({
       where: { id: alert.pondId },
       relations: { farm: true },
@@ -73,7 +77,7 @@ export class NotificationsService {
     const farmName = pond.farm?.name || 'Trang trại';
     const pondName = `${pond.name} (${pond.code})`;
 
-    // 3. Tìm danh sách người nhận (Chủ trang trại + Các Farmer phụ trách ao này)
+    // Tìm danh sách người nhận (Chủ trang trại + Các Farmer phụ trách ao này)
     const recipientUsers = new Map<string, User>();
 
     // Chủ trang trại (Manager)
@@ -105,20 +109,28 @@ export class NotificationsService {
       return;
     }
 
-    this.logger.warn(
-      `[CRITICAL ALERT] Bắt đầu gửi thông báo khẩn cấp tới ${recipients.length} người nhận cho ao ${pondName}: ${alert.message}`,
+    const isCritical = alert.severity === AlertSeverity.CRITICAL;
+    this.logger.log(
+      `[ALERT NOTIFICATION] Gửi email (severity=${alert.severity}${isCritical ? ', kèm SMS' : ''}) tới ${recipients.length} người nhận cho ao ${pondName}: ${alert.message}`,
     );
 
-    // 4. Gửi Email & SMS song song tới từng người nhận
+    // Gửi Email cho mọi mức độ cảnh báo; SMS chỉ gửi khi CRITICAL
     for (const recipient of recipients) {
       if (recipient.email) {
-        await this.sendEmergencyEmail(recipient.email, recipient.fullName, farmName, pondName, alert);
+        await this.sendAlertEmail(recipient.email, recipient.fullName, farmName, pondName, alert);
       }
 
-      if (recipient.phoneNumber) {
+      if (isCritical && recipient.phoneNumber) {
         await this.sendEmergencySms(recipient.phoneNumber, recipient.fullName, pondName, alert);
       }
     }
+  }
+
+  /**
+   * Phát thông báo khẩn cấp khi có Alert mức độ CRITICAL hoặc sự cố vận hành
+   */
+  async notifyCriticalAlert(alert: Alert) {
+    return this.notifyAlert(alert, { broadcast: true });
   }
 
   /**
@@ -139,6 +151,7 @@ export class NotificationsService {
       CRITICAL_TURBIDITY_HIGH: 'Độ đục của nước quá cao',
       WARNING_TURBIDITY_HIGH: 'Độ đục của nước tăng cao',
       AUTO_FEEDING_BLOCKED: 'Chặn lịch cho ăn tự động',
+      FEEDER_OFFLINE_BLOCKED: 'Hủy cữ ăn do máy cho ăn mất kết nối',
       FEEDING_SAFETY_BLOCKED: 'Chặn lệnh cho ăn do vi phạm an toàn',
       DEVICE_OFFLINE: 'Mất kết nối thiết bị phần cứng',
       DEVICE_ERROR: 'Sự cố thiết bị phần cứng',
@@ -148,10 +161,50 @@ export class NotificationsService {
     return alertTypeMap[type] || type.replace(/_/g, ' ');
   }
 
+  private getSeverityEmailMeta(severity: AlertSeverity) {
+    switch (severity) {
+      case AlertSeverity.CRITICAL:
+        return {
+          subjectTag: '[CẢNH BÁO NGUY CẤP]',
+          headerTitle: 'CẢNH BÁO NGUY CẤP: SỰ CỐ AO TÔM',
+          introText: 'Hệ thống SCADA ShrimpMate vừa phát hiện sự cố nghiêm trọng vượt ngưỡng an toàn:',
+          footerNote:
+            'Đề nghị Quản lý và Kỹ thuật viên kiểm tra ao ngay lập tức (bật quạt oxy / xử lý nguồn nước) để tránh rủi ro cho đàn tôm!',
+          accentColor: '#BA1A1A',
+          bgColor: '#FFF8F5',
+          borderColor: '#FFCDD2',
+          rowAltColor: '#FFE8E5',
+        };
+      case AlertSeverity.WARNING:
+        return {
+          subjectTag: '[CẢNH BÁO]',
+          headerTitle: 'CẢNH BÁO VẬN HÀNH & MÔI TRƯỜNG AO TÔM',
+          introText: 'Hệ thống SCADA ShrimpMate vừa ghi nhận cảnh báo cần lưu ý:',
+          footerNote:
+            'Đề nghị Quản lý và Kỹ thuật viên kiểm tra trạng thái ao nuôi và thiết bị để xử lý kịp thời.',
+          accentColor: '#D97706',
+          bgColor: '#FFFBEB',
+          borderColor: '#FDE68A',
+          rowAltColor: '#FEF3C7',
+        };
+      default:
+        return {
+          subjectTag: '[THÔNG BÁO GIÁM SÁT]',
+          headerTitle: 'THÔNG BÁO GIÁM SÁT HỆ THỐNG AO TÔM',
+          introText: 'Hệ thống SCADA ShrimpMate vừa ghi nhận thông tin giám sát mới:',
+          footerNote: 'Hệ thống gửi thông báo để bạn nắm bắt kịp thời tình hình ao nuôi.',
+          accentColor: '#0284C7',
+          bgColor: '#F0F9FF',
+          borderColor: '#BAE6FD',
+          rowAltColor: '#E0F2FE',
+        };
+    }
+  }
+
   /**
-   * Gửi Email cảnh báo sự cố khẩn cấp
+   * Gửi Email thông báo cảnh báo / sự cố ao nuôi
    */
-  private async sendEmergencyEmail(
+  private async sendAlertEmail(
     email: string,
     recipientName: string,
     farmName: string,
@@ -161,35 +214,36 @@ export class NotificationsService {
     const from = this.configService.get<string>('mail.smtpFrom', 'noreply@shrimpmate.local');
     const sender = from.includes('<') ? from : `"ShrimpMate Cảnh Báo" <${from}>`;
     const alertTypeVi = this.formatAlertTypeName(alert.type);
+    const meta = this.getSeverityEmailMeta(alert.severity);
     const actionRecommendation =
       (alert.metadata?.actionRecommendation as string) ||
       alert.aiRecommendation?.explanation ||
       '';
 
     const htmlContent = `
-      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 2px solid #BA1A1A; border-radius: 12px; overflow: hidden;">
-        <div style="background-color: #BA1A1A; color: white; padding: 16px; text-align: center;">
-          <h2 style="margin: 0; font-size: 20px;">CẢNH BÁO NGUY CẤP: CHỈ SỐ MÔI TRƯỜNG AO TÔM</h2>
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 2px solid ${meta.accentColor}; border-radius: 12px; overflow: hidden;">
+        <div style="background-color: ${meta.accentColor}; color: white; padding: 16px; text-align: center;">
+          <h2 style="margin: 0; font-size: 20px;">${meta.headerTitle}</h2>
         </div>
-        <div style="padding: 20px; background-color: #FFF8F5;">
+        <div style="padding: 20px; background-color: ${meta.bgColor};">
           <p>Kính gửi: <strong>${recipientName}</strong>,</p>
-          <p>Hệ thống SCADA ShrimpMate vừa phát hiện sự cố nghiêm trọng vượt ngưỡng an toàn:</p>
+          <p>${meta.introText}</p>
           <table style="width: 100%; border-collapse: collapse; margin: 15px 0;">
-            <tr style="background: #FFE8E5;">
-              <td style="padding: 8px; border: 1px solid #FFCDD2; font-weight: bold;">Trang trại:</td>
-              <td style="padding: 8px; border: 1px solid #FFCDD2;">${farmName}</td>
+            <tr style="background: ${meta.rowAltColor};">
+              <td style="padding: 8px; border: 1px solid ${meta.borderColor}; font-weight: bold;">Trang trại:</td>
+              <td style="padding: 8px; border: 1px solid ${meta.borderColor};">${farmName}</td>
             </tr>
             <tr>
-              <td style="padding: 8px; border: 1px solid #FFCDD2; font-weight: bold;">Ao nuôi:</td>
-              <td style="padding: 8px; border: 1px solid #FFCDD2;">${pondName}</td>
+              <td style="padding: 8px; border: 1px solid ${meta.borderColor}; font-weight: bold;">Ao nuôi:</td>
+              <td style="padding: 8px; border: 1px solid ${meta.borderColor};">${pondName}</td>
             </tr>
-            <tr style="background: #FFE8E5;">
-              <td style="padding: 8px; border: 1px solid #FFCDD2; font-weight: bold;">Loại sự cố:</td>
-              <td style="padding: 8px; border: 1px solid #FFCDD2; color: #BA1A1A; font-weight: bold;">${alertTypeVi}</td>
+            <tr style="background: ${meta.rowAltColor};">
+              <td style="padding: 8px; border: 1px solid ${meta.borderColor}; font-weight: bold;">Loại sự cố:</td>
+              <td style="padding: 8px; border: 1px solid ${meta.borderColor}; color: ${meta.accentColor}; font-weight: bold;">${alertTypeVi}</td>
             </tr>
             <tr>
-              <td style="padding: 8px; border: 1px solid #FFCDD2; font-weight: bold;">Nội dung cảnh báo:</td>
-              <td style="padding: 8px; border: 1px solid #FFCDD2;">${alert.message}</td>
+              <td style="padding: 8px; border: 1px solid ${meta.borderColor}; font-weight: bold;">Nội dung cảnh báo:</td>
+              <td style="padding: 8px; border: 1px solid ${meta.borderColor};">${alert.message}</td>
             </tr>
             ${
               actionRecommendation
@@ -199,12 +253,12 @@ export class NotificationsService {
                   </tr>`
                 : ''
             }
-            <tr style="background: #FFE8E5;">
-              <td style="padding: 8px; border: 1px solid #FFCDD2; font-weight: bold;">Thời điểm phát hiện:</td>
-              <td style="padding: 8px; border: 1px solid #FFCDD2;">${new Date(alert.triggeredAt).toLocaleString('vi-VN')}</td>
+            <tr style="background: ${meta.rowAltColor};">
+              <td style="padding: 8px; border: 1px solid ${meta.borderColor}; font-weight: bold;">Thời điểm phát hiện:</td>
+              <td style="padding: 8px; border: 1px solid ${meta.borderColor};">${new Date(alert.triggeredAt).toLocaleString('vi-VN')}</td>
             </tr>
           </table>
-          <p style="color: #BA1A1A; font-weight: bold;">Đề nghị Quản lý và Kỹ thuật viên kiểm tra bờ ao ngay lập tức (bật quạt oxy / xử lý nguồn nước) để tránh rủi ro cho đàn tôm!</p>
+          <p style="color: ${meta.accentColor}; font-weight: bold;">${meta.footerNote}</p>
         </div>
         <div style="background: #F1F5F9; padding: 12px; text-align: center; font-size: 12px; color: #64748B;">
           Thông báo tự động từ Hệ thống SCADA Giám Sát & Điều Khiển Tôm ShrimpMate.
@@ -212,8 +266,10 @@ export class NotificationsService {
       </div>
     `;
 
+    const subject = `${meta.subjectTag} ${pondName} - ${alert.message}`;
+
     if (!this.transporter) {
-      this.logger.warn(`[DEV LOG EMAIL] Tới: ${email} | Tiêu đề: [CẢNH BÁO NGUY CẤP] ${pondName} - ${alert.message}`);
+      this.logger.warn(`[DEV LOG EMAIL] Tới: ${email} | Tiêu đề: ${subject}`);
       return;
     }
 
@@ -221,12 +277,12 @@ export class NotificationsService {
       await this.transporter.sendMail({
         from: sender,
         to: email,
-        subject: `[CẢNH BÁO NGUY CẤP] ${pondName} - ${alert.message}`,
+        subject,
         html: htmlContent,
       });
-      this.logger.log(`Đã gửi email cảnh báo nguy cấp tới ${email} cho ao ${pondName}`);
+      this.logger.log(`Đã gửi email thông báo tới ${email} cho ao ${pondName}`);
     } catch (err) {
-      this.logger.error(`Gửi email cảnh báo thất bại tới ${email}`, err);
+      this.logger.error(`Gửi email thông báo thất bại tới ${email}`, err);
     }
   }
 

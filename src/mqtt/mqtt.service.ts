@@ -1,11 +1,12 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as mqtt from 'mqtt';
 import { Device } from '../database/entities/device.entity';
 import { FeedingRecord } from '../database/entities/feeding-record.entity';
-import { DeviceStatus, FeedingStatus } from '../database/entities/enums';
+import { AlertSeverity, DeviceStatus, FeedingStatus } from '../database/entities/enums';
+import { AlertsService } from '../modules/alerts/alerts.service';
 import { TelemetryService } from '../modules/telemetry/telemetry.service';
 import { EventsGateway } from '../modules/events/events.gateway';
 import {
@@ -78,6 +79,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     @InjectRepository(FeedingRecord)
     private readonly feedingRecordRepository: Repository<FeedingRecord>,
     private readonly eventsGateway: EventsGateway,
+    @Optional() private readonly alertsService?: AlertsService,
   ) {}
 
   onModuleInit() {
@@ -367,32 +369,75 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private async processHeartbeatMessage(_topic: string, data: MqttHeartbeatPayload) {
-    if (!data.deviceUid) return;
+  private async processHeartbeatMessage(topic: string, data: MqttHeartbeatPayload) {
+    const topicParts = topic.split('/');
+    const deviceUid =
+      data.deviceUid ||
+      (topicParts.length >= 4 && topicParts[1] === 'devices' ? topicParts[2] : undefined);
+    if (!deviceUid) return;
 
-    const device = await this.deviceRepository.findOne({ where: { deviceUid: data.deviceUid } });
-    if (device) {
-      device.lastSeenAt = new Date();
-      device.status = DeviceStatus.ONLINE;
-      if (data.firmwareVersion) {
-        device.firmwareVersion = data.firmwareVersion;
-      }
-      if (data.ipAddress || data.rssi) {
-        device.metadata = {
-          ...device.metadata,
-          ipAddress: data.ipAddress,
-          rssi: data.rssi,
-        };
-      }
+    const device = await this.deviceRepository.findOne({
+      where: { deviceUid },
+      relations: { pond: true },
+    });
+    if (!device) return;
+
+    if (data.status?.toLowerCase() === 'offline') {
+      const wasOnline = device.status !== DeviceStatus.OFFLINE;
+      device.status = DeviceStatus.OFFLINE;
       await this.deviceRepository.save(device);
 
       this.eventsGateway.broadcastDeviceStatus(device.id, {
         deviceUid: device.deviceUid,
-        status: device.status,
+        name: device.name,
+        type: device.type,
+        status: DeviceStatus.OFFLINE,
+        pondId: device.pondId,
         lastSeenAt: device.lastSeenAt,
-        rssi: data.rssi,
+        reason: 'Thiết bị ngắt kết nối MQTT (LWT)',
       });
+
+      if (wasOnline && device.pondId && this.alertsService) {
+        const pondName = device.pond?.name || device.pondId;
+        await this.alertsService.createAlert({
+          pondId: device.pondId,
+          deviceId: device.id,
+          type: 'DEVICE_OFFLINE',
+          severity: AlertSeverity.WARNING,
+          message: `Thiết bị [${device.name}] (${device.deviceUid}) tại ao "${pondName}" vừa mất kết nối MQTT. Trạng thái đã chuyển sang OFFLINE.`,
+          metadata: {
+            deviceUid: device.deviceUid,
+            deviceType: device.type,
+            lastSeenAt: device.lastSeenAt,
+            source: 'mqtt_lwt',
+          },
+        });
+      }
+
+      this.logger.warn(`[MQTT] Thiết bị [${device.name}] (${device.deviceUid}) báo OFFLINE qua MQTT.`);
+      return;
     }
+
+    device.lastSeenAt = new Date();
+    device.status = DeviceStatus.ONLINE;
+    if (data.firmwareVersion) {
+      device.firmwareVersion = data.firmwareVersion;
+    }
+    if (data.ipAddress || data.rssi) {
+      device.metadata = {
+        ...device.metadata,
+        ipAddress: data.ipAddress,
+        rssi: data.rssi,
+      };
+    }
+    await this.deviceRepository.save(device);
+
+    this.eventsGateway.broadcastDeviceStatus(device.id, {
+      deviceUid: device.deviceUid,
+      status: device.status,
+      lastSeenAt: device.lastSeenAt,
+      rssi: data.rssi,
+    });
   }
 
   async publishFeederCommand(deviceUid: string, payload: MqttFeederCommandPayload): Promise<boolean> {
