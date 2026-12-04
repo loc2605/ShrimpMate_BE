@@ -150,9 +150,11 @@ export class AlertsService {
           open: 0,
           acknowledged: 0,
           resolved: 0,
-          critical: 0,
-          warning: 0,
-          monitoring: 0,
+          bySeverity: {
+            critical: 0,
+            warning: 0,
+            monitoring: 0,
+          },
         };
       }
     }

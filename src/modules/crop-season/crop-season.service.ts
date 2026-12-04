@@ -9,6 +9,7 @@ import { CreateCropSeasonDto } from './dto/create-crop-season.dto';
 import { UpdateCropSeasonDto } from './dto/update-crop-season.dto';
 import { User } from '../../database/entities/user.entity';
 import { PondAccessService } from '../../common/guards/pond-access.service';
+import { getDispensedAmountKg, isDispensedFeedingRecord } from '../feeding/feeding-metrics.util';
 
 @Injectable()
 export class CropSeasonService {
@@ -105,10 +106,8 @@ export class CropSeasonService {
       .andWhere('record.started_at >= :stockingDate', { stockingDate: stockingDateTime })
       .getMany();
 
-    const totalFeedKg = feedingRecords.reduce((sum, r) => {
-      const amount = Number(r.actualAmountKg ?? r.requestedAmountKg ?? 0);
-      return sum + amount;
-    }, 0);
+    const totalFeedKg = feedingRecords.reduce((sum, r) => sum + getDispensedAmountKg(r), 0);
+    const totalFeedingSessions = feedingRecords.filter(isDispensedFeedingRecord).length;
 
     const now = new Date();
     const durationDays = Math.max(
@@ -136,7 +135,7 @@ export class CropSeasonService {
       estimatedSurvivingCount: estimatedSurvivingShrimp,
       survivalRatePercent,
       totalFeedConsumedKg: Number(totalFeedKg.toFixed(2)),
-      totalFeedingSessions: feedingRecords.length,
+      totalFeedingSessions,
       estimatedCurrentBiomassKg: Number(estimatedCurrentBiomassKg.toFixed(2)),
       fcr,
     };

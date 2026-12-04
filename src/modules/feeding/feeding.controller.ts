@@ -28,6 +28,12 @@ export class FeedingController {
 		return this.feedingService.getFeedingRecommendation(pondId, user);
 	}
 
+	@Get('ponds/:pondId/feeding-summary/today')
+	@Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.FARMER)
+	getTodayFeedingSummary(@Param('pondId') pondId: string, @CurrentUser() user: User) {
+		return this.feedingService.getTodayFeedingSummary(pondId, user);
+	}
+
 	@Post('ponds/:pondId/feeding-schedules')
 	@Roles(UserRole.MANAGER)
 	createSchedule(@Param('pondId') pondId: string, @Body() dto: CreateFeedingScheduleDto, @CurrentUser() user: User) {

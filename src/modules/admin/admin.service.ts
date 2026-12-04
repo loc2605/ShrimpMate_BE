@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User } from '../../database/entities/user.entity';
@@ -14,10 +15,10 @@ import {
   CropSeasonStatus,
   DeviceStatus,
   FarmStatus,
-  FeedingStatus,
   PondStatus,
   UserRole,
 } from '../../database/entities/enums';
+import { getDispensedAmountKg } from '../feeding/feeding-metrics.util';
 
 @Injectable()
 export class AdminService {
@@ -36,7 +37,24 @@ export class AdminService {
     private readonly cropSeasonRepository: Repository<CropSeason>,
     @InjectRepository(FeedingRecord)
     private readonly feedingRecordRepository: Repository<FeedingRecord>,
+    @Optional() private readonly configService?: ConfigService,
   ) {}
+
+  private resolveStaleTimeoutSeconds(): number {
+    const envSeconds = process.env.DEVICE_STALE_TIMEOUT_SECONDS;
+    if (envSeconds) {
+      const parsed = Number.parseInt(envSeconds, 10);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+
+    const envMinutes = process.env.DEVICE_STALE_TIMEOUT_MINUTES;
+    if (envMinutes) {
+      const parsedMin = Number.parseInt(envMinutes, 10);
+      if (Number.isFinite(parsedMin) && parsedMin > 0) return parsedMin * 60;
+    }
+
+    return this.configService?.get<number>('device.staleTimeoutSeconds', 30) ?? 30;
+  }
 
   async getOverview() {
     // 1. Thống kê User
@@ -63,12 +81,12 @@ export class AdminService {
 
     // 4. Thống kê Device
     const totalDevices = await this.deviceRepository.count();
-    const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
+    const staleThreshold = new Date(Date.now() - this.resolveStaleTimeoutSeconds() * 1000);
     const onlineDevices = await this.deviceRepository
       .createQueryBuilder('device')
       .where('device.status = :onlineStatus OR device.last_seen_at >= :threshold', {
         onlineStatus: DeviceStatus.ONLINE,
-        threshold: fiveMinutesAgo,
+        threshold: staleThreshold,
       })
       .getCount();
     const offlineDevices = Math.max(0, totalDevices - onlineDevices);
@@ -137,12 +155,12 @@ export class AdminService {
     });
 
     // Danh sách thiết bị offline
-    const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
+    const staleThreshold = new Date(Date.now() - this.resolveStaleTimeoutSeconds() * 1000);
     const offlineDevicesList = await this.deviceRepository
       .createQueryBuilder('device')
       .where('device.status != :onlineStatus AND (device.last_seen_at IS NULL OR device.last_seen_at < :threshold)', {
         onlineStatus: DeviceStatus.ONLINE,
-        threshold: fiveMinutesAgo,
+        threshold: staleThreshold,
       })
       .orderBy('device.last_seen_at', 'ASC')
       .take(20)
@@ -187,19 +205,14 @@ export class AdminService {
     let totalBiomassGainSystemKg = 0;
 
     for (const season of seasons) {
-      const records = await this.feedingRecordRepository.find({
-        where: { pondId: season.pondId },
-      });
+      const stockingDateTime = new Date(`${season.stockingDate}T00:00:00Z`);
+      const records = await this.feedingRecordRepository
+        .createQueryBuilder('record')
+        .where('record.pond_id = :pondId', { pondId: season.pondId })
+        .andWhere('record.started_at >= :stockingDate', { stockingDate: stockingDateTime })
+        .getMany();
 
-      const totalFeedKg = records.reduce((sum, r) => {
-        if (r.status === FeedingStatus.COMPLETED && r.actualAmountKg) {
-          return sum + Number(r.actualAmountKg);
-        }
-        if (r.status !== FeedingStatus.STOPPED && r.status !== FeedingStatus.FAILED) {
-          return sum + (Number(r.actualAmountKg) || Number(r.requestedAmountKg) || 0);
-        }
-        return sum;
-      }, 0);
+      const totalFeedKg = records.reduce((sum, r) => sum + getDispensedAmountKg(r), 0);
 
       const stockingDate = new Date(season.stockingDate);
       const now = new Date();

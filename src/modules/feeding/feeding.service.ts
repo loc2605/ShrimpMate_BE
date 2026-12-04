@@ -31,6 +31,7 @@ import { AlertsService } from '../alerts/alerts.service';
 import { AiIntegrationService } from '../ai-integration/ai-integration.service';
 import { DeviceType } from '../../database/entities/enums';
 import { EventsGateway } from '../events/events.gateway';
+import { summarizeTodayFeeding, TodayFeedingSummary } from './feeding-metrics.util';
 
 @Injectable()
 export class FeedingService {
@@ -79,12 +80,49 @@ export class FeedingService {
 	}
 
 	/**
+	 * Tính tổng hợp cho ăn trong ngày hôm nay theo quy tắc chuẩn (dùng chung cho Web/Mobile)
+	 */
+	async getTodayFeedingSummary(
+		pondId: string,
+		user?: User,
+	): Promise<{ pondId: string } & TodayFeedingSummary> {
+		await this.findPond(pondId);
+		if (user) await this.pondAccessService.ensureCanAccess(user, pondId);
+
+		const now = new Date();
+		const startOfDay = new Date(now);
+		startOfDay.setHours(0, 0, 0, 0);
+		const endOfDay = new Date(now);
+		endOfDay.setHours(23, 59, 59, 999);
+
+		const [schedules, todayRecords] = await Promise.all([
+			this.scheduleRepository.find({
+				where: { pondId },
+				order: { timeOfDay: 'ASC' },
+			}),
+			this.recordRepository.find({
+				where: {
+					pondId,
+					startedAt: Between(startOfDay, endOfDay),
+				},
+			}),
+		]);
+
+		return {
+			pondId,
+			...summarizeTodayFeeding(schedules, todayRecords, now),
+		};
+	}
+
+	/**
 	 * Lấy ngưỡng thức ăn giới hạn và gợi ý cữ ăn hợp lý cho ao nuôi
 	 * Giúp Frontend hiển thị trực quan khi tạo lịch hoặc giám sát cữ ăn
 	 */
 	async getFeedingRecommendation(pondId: string, user?: User) {
 		await this.findPond(pondId);
 		if (user) await this.pondAccessService.ensureCanAccess(user, pondId);
+
+		const todaySummary = await this.getTodayFeedingSummary(pondId);
 
 		// 1. Kiểm tra vụ nuôi đang hoạt động
 		const activeSeason = await this.cropSeasonRepository.findOne({
@@ -98,15 +136,16 @@ export class FeedingService {
 				pondId,
 				daysOfCulture: 0,
 				estimatedBiomassKg: 0,
+				todaySummary,
 				feedLimits: {
 					dailyDemandKg: 0,
 					maxDailyLimitKg: 0,
 					minDailyLimitKg: 0,
-					totalFedTodayKg: 0,
+					totalFedTodayKg: todaySummary.totalFedTodayKg,
 					remainingAllowanceTodayKg: 0,
 				},
 				scheduleRecommendation: {
-					existingScheduleCount: 0,
+					existingScheduleCount: todaySummary.enabledSchedulesTodayCount,
 					suggestedMealCount: 4,
 					suggestedAmountPerMealKg: 0,
 					minSafeMealKg: 0,
@@ -133,33 +172,13 @@ export class FeedingService {
 		const maxDailyLimitKg = Number((dailyDemandKg * 1.2).toFixed(2)); // +20% trần an toàn
 		const minDailyLimitKg = Number((dailyDemandKg * 0.8).toFixed(2)); // -20% sàn dinh dưỡng
 
-		// 4. Tính tổng lượng thức ăn thực tế đã rải trong ngày hôm nay (00:00:00 -> 23:59:59)
-		const startOfDay = new Date();
-		startOfDay.setHours(0, 0, 0, 0);
-		const endOfDay = new Date();
-		endOfDay.setHours(23, 59, 59, 999);
-
-		const todayRecords = await this.recordRepository.find({
-			where: {
-				pondId,
-				startedAt: Between(startOfDay, endOfDay),
-			},
-		});
-
-		const totalFedTodayKg = Number(
-			todayRecords
-				.filter((r) => r.status === FeedingStatus.COMPLETED || r.status === FeedingStatus.RUNNING)
-				.reduce((sum, r) => sum + (Number(r.actualAmountKg) || 0), 0)
-				.toFixed(2),
-		);
+		// 4. Tổng lượng thức ăn đã rải trong ngày hôm nay từ quy tắc chuẩn
+		const totalFedTodayKg = todaySummary.totalFedTodayKg;
 
 		const remainingAllowanceTodayKg = Math.max(0, Number((maxDailyLimitKg - totalFedTodayKg).toFixed(2)));
 
-		// 5. Đếm số cữ ăn đã cấu hình cho ao
-		const existingSchedules = await this.scheduleRepository.find({
-			where: { pondId, isEnabled: true },
-		});
-		const existingScheduleCount = existingSchedules.length;
+		// 5. Đếm số cữ ăn áp dụng trong ngày hôm nay
+		const existingScheduleCount = todaySummary.enabledSchedulesTodayCount;
 
 		// 6. Số cữ ăn khuyến nghị theo giai đoạn phát triển của tôm
 		let suggestedMealCount = 4;
@@ -184,6 +203,7 @@ export class FeedingService {
 			daysOfCulture: diffDays,
 			estimatedAverageWeightG: currentWeightG,
 			estimatedBiomassKg,
+			todaySummary,
 			feedLimits: {
 				dailyDemandRatePercent,
 				dailyDemandKg,
@@ -423,8 +443,15 @@ export class FeedingService {
 			record.finishedAt = [FeedingStatus.COMPLETED, FeedingStatus.STOPPED, FeedingStatus.FAILED].includes(dto.status)
 				? new Date() : null;
 		}
+		const resolvedActualAmountKg =
+			dto.actualAmountKg !== undefined
+				? dto.actualAmountKg
+				: record.status === FeedingStatus.COMPLETED && record.actualAmountKg === null
+					? Number(record.requestedAmountKg) || 0
+					: record.actualAmountKg;
+
 		Object.assign(record, {
-			actualAmountKg: dto.actualAmountKg !== undefined ? dto.actualAmountKg : record.actualAmountKg,
+			actualAmountKg: resolvedActualAmountKg,
 			appetiteLevel: dto.appetiteLevel !== undefined ? dto.appetiteLevel : record.appetiteLevel,
 			leftoverPercent: dto.leftoverPercent !== undefined ? dto.leftoverPercent : record.leftoverPercent,
 			stoppedReason: dto.stoppedReason !== undefined ? dto.stoppedReason?.trim() ?? null : record.stoppedReason,

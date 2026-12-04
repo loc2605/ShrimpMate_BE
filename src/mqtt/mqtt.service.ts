@@ -353,6 +353,11 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
 
         if (data.actualAmountKg !== undefined) {
           record.actualAmountKg = data.actualAmountKg;
+        } else if (
+          data.status === 'completed' &&
+          (record.actualAmountKg === null || record.actualAmountKg === undefined)
+        ) {
+          record.actualAmountKg = Number(record.requestedAmountKg) || 0;
         }
 
         await this.feedingRecordRepository.save(record);
