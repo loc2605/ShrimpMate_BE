@@ -21,10 +21,11 @@ export class DeviceHealthService {
   ) {}
 
   private resolveStaleTimeoutSeconds(): number {
-    const envSeconds = process.env.DEVICE_STALE_TIMEOUT_SECONDS;
-    if (envSeconds) {
-      const parsed = Number.parseInt(envSeconds, 10);
-      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    const configuredSeconds = process.env.DEVICE_STALE_TIMEOUT_SECONDS
+      ? Number.parseInt(process.env.DEVICE_STALE_TIMEOUT_SECONDS, 10)
+      : this.configService?.get<number | undefined>('device.staleTimeoutSeconds');
+    if (configuredSeconds && Number.isFinite(configuredSeconds) && configuredSeconds > 0) {
+      return configuredSeconds;
     }
 
     const envMinutes = process.env.DEVICE_STALE_TIMEOUT_MINUTES;
@@ -33,7 +34,7 @@ export class DeviceHealthService {
       if (Number.isFinite(parsedMin) && parsedMin > 0) return parsedMin * 60;
     }
 
-    return this.configService?.get<number>('device.staleTimeoutSeconds', 30) ?? 30;
+    return (this.configService?.get<number>('device.staleTimeoutMinutes', 15) ?? 15) * 60;
   }
 
   /**

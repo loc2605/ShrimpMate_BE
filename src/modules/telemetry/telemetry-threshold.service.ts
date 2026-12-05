@@ -270,7 +270,10 @@ export class TelemetryThresholdService {
   }
 
   private async processViolationAlert(reading: TelemetryReading, violation: ThresholdViolation) {
-    const metricKey = violation.parameter || violation.alertType;
+    // Cooldown phải tách theo loại cảnh báo, không chỉ theo chỉ số.
+    // Như vậy cảnh báo nguy cấp (ví dụ pH < 7) không bị cảnh báo thường
+    // của cùng chỉ số giữ lại trong thời gian cooldown.
+    const metricKey = violation.alertType;
 
     // 1. Kiểm tra Cooldown chống bão cảnh báo (Redis Atomic SET NX - 15 phút = 900s)
     const isFirstBreach = await this.alertCooldownService.acquireAlertLock(

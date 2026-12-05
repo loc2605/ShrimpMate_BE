@@ -69,7 +69,10 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MqttService.name);
   private client: mqtt.MqttClient | null = null;
   private isConnected = false;
-  private readonly feederAckWaiters = new Map<string, (ack: MqttFeederAckPayload) => void>();
+  private readonly feederAckWaiters = new Map<
+    string,
+    { resolve: (ack: MqttFeederAckPayload | null) => void; timer: ReturnType<typeof setTimeout> }
+  >();
 
   constructor(
     private readonly configService: ConfigService,
@@ -311,9 +314,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   private async processFeederAckMessage(topic: string, data: MqttFeederAckPayload) {
     this.logger.log(`[MQTT] Nhận phản hồi ACK từ ${topic}: recordId=${data.recordId}, status=${data.status}`);
     if (data.recordId && this.feederAckWaiters.has(data.recordId)) {
-      const resolver = this.feederAckWaiters.get(data.recordId);
-      this.feederAckWaiters.delete(data.recordId);
-      resolver?.(data);
+      this.resolveFeederAck(data.recordId, data);
     }
   }
 
@@ -322,9 +323,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
 
     // Kích hoạt implicit ACK nếu máy ăn báo running mà chưa có bản tin ACK riêng
     if (data.recordId && data.status === 'running' && this.feederAckWaiters.has(data.recordId)) {
-      const resolver = this.feederAckWaiters.get(data.recordId);
-      this.feederAckWaiters.delete(data.recordId);
-      resolver?.({
+      this.resolveFeederAck(data.recordId, {
         recordId: data.recordId,
         deviceUid: data.deviceUid,
         status: 'ACK',
@@ -351,6 +350,9 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
           record.stoppedReason = data.stoppedReason ?? 'Sự cố phần cứng máy cho ăn';
         }
 
+        // A completed run with no measured quantity is assumed to have
+        // dispensed the full requested amount. Stopped runs must report the
+        // measured partial quantity explicitly; never substitute the target.
         if (data.actualAmountKg !== undefined) {
           record.actualAmountKg = data.actualAmountKg;
         } else if (
@@ -484,10 +486,19 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
         resolve(null);
       }, timeoutMs);
 
-      this.feederAckWaiters.set(recordId, (ack) => {
-        clearTimeout(timer);
-        resolve(ack);
-      });
+      this.feederAckWaiters.set(recordId, { resolve, timer });
     });
+  }
+
+  cancelFeederAckWait(recordId: string): void {
+    this.resolveFeederAck(recordId, null);
+  }
+
+  private resolveFeederAck(recordId: string, ack: MqttFeederAckPayload | null): void {
+    const waiter = this.feederAckWaiters.get(recordId);
+    if (!waiter) return;
+    clearTimeout(waiter.timer);
+    this.feederAckWaiters.delete(recordId);
+    waiter.resolve(ack);
   }
 }

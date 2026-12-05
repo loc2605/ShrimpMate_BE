@@ -1,9 +1,3 @@
-export const FEEDING_QUEUE_NAME = 'feeding-queue';
-
-export enum FeedingJobType {
-  DISPATCH_SCHEDULED_FEEDING = 'DISPATCH_SCHEDULED_FEEDING',
-}
-
 export interface FeedingJobData {
   scheduleId: string;
   pondId: string;

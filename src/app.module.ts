@@ -51,7 +51,7 @@ import { FarmersModule } from './modules/farmers/farmers.module';
         MQTT_BROKER_URL: Joi.string().uri({ scheme: ['mqtt', 'mqtts'] }).default('mqtt://localhost:1883'),
         AI_ENGINE_URL: Joi.string().uri().optional(),
         DEVICE_STALE_TIMEOUT_MINUTES: Joi.number().integer().min(1).default(15),
-        DEVICE_STALE_TIMEOUT_SECONDS: Joi.number().integer().min(5).default(30),
+        DEVICE_STALE_TIMEOUT_SECONDS: Joi.number().integer().min(5).optional(),
       }),
     }),
     DatabaseModule,

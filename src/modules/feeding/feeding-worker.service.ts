@@ -22,7 +22,7 @@ import { MqttService } from '../../mqtt/mqtt.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { EventsGateway } from '../events/events.gateway';
 import { AiIntegrationService } from '../ai-integration/ai-integration.service';
-import { FeedingJobData, FeedingJobResult } from './feeding-queue.types';
+import type { FeedingJobData, FeedingJobResult } from './feeding-queue.types';
 
 @Injectable()
 export class FeedingWorkerService {
@@ -198,7 +198,9 @@ export class FeedingWorkerService {
         scheduleId,
         startedAt: new Date(),
         requestedAmountKg: requestedAmount,
-        actualAmountKg: allowedAmount,
+        // The allowed amount is a target, not a measured dispense amount.
+        // Wait for feeder status to report actualAmountKg before counting it as fed.
+        actualAmountKg: null,
         source: FeedingSource.SCHEDULE,
         status: FeedingStatus.RUNNING,
         safetyDecision: evaluation.decision,
@@ -209,6 +211,8 @@ export class FeedingWorkerService {
     }
 
     // 5. Gửi lệnh MQTT tới máy cho ăn
+    // Register the waiter before publishing: a fast device can ACK before publish() calls back.
+    const ackPromise = this.mqttService.waitForFeederAck(feedingRecord.id, 20000);
     const commandSent = await this.mqttService.publishFeederCommand(feederDevice.deviceUid, {
       command: 'FEED',
       feedAmountKg: allowedAmount,
@@ -218,6 +222,7 @@ export class FeedingWorkerService {
     });
 
     if (!commandSent) {
+      this.mqttService.cancelFeederAckWait(feedingRecord.id);
       throw new Error(`Không thể gửi lệnh MQTT tới thiết bị ${feederDevice.deviceUid} (Broker offline)`);
     }
 
@@ -237,7 +242,7 @@ export class FeedingWorkerService {
     );
 
     // 6. CHỜ XÁC NHẬN ACK TỪ THIẾT BỊ (Timeout 20 giây)
-    const ack = await this.mqttService.waitForFeederAck(feedingRecord.id, 20000);
+    const ack = await ackPromise;
 
     if (!ack || ack.status === 'NACK') {
       const errMsg = `Thiết bị [${feederDevice.deviceUid}] không phản hồi ACK sau 20s cho cữ [${scheduleName}] (Lần ${retryAttempt}/3)`;

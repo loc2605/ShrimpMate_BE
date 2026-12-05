@@ -18,7 +18,9 @@ export default () => ({
   },
   device: {
     staleTimeoutMinutes: Number.parseInt(process.env.DEVICE_STALE_TIMEOUT_MINUTES ?? '15', 10),
-    staleTimeoutSeconds: Number.parseInt(process.env.DEVICE_STALE_TIMEOUT_SECONDS ?? '30', 10),
+    staleTimeoutSeconds: process.env.DEVICE_STALE_TIMEOUT_SECONDS
+      ? Number.parseInt(process.env.DEVICE_STALE_TIMEOUT_SECONDS, 10)
+      : undefined,
   },
   mail: {
     smtpHost: process.env.SMTP_HOST,

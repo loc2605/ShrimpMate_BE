@@ -2,12 +2,11 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { ConfigService } from '@nestjs/config';
 import { Queue, Worker, Job } from 'bullmq';
 import Redis from 'ioredis';
-import {
-  FEEDING_QUEUE_NAME,
-  FeedingJobData,
-  FeedingJobType,
-} from './feeding-queue.types';
+import type { FeedingJobData } from './feeding-queue.types';
 import { FeedingWorkerService } from './feeding-worker.service';
+
+const FEEDING_QUEUE_NAME = 'feeding-queue';
+const DISPATCH_SCHEDULED_FEEDING = 'DISPATCH_SCHEDULED_FEEDING';
 
 @Injectable()
 export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
@@ -150,7 +149,7 @@ export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
           return false;
         }
 
-        await this.feedingQueue.add(FeedingJobType.DISPATCH_SCHEDULED_FEEDING, jobData, {
+        await this.feedingQueue.add(DISPATCH_SCHEDULED_FEEDING, jobData, {
           jobId,
           attempts: 3,
           backoff: {
