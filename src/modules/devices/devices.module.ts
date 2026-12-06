@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Device } from '../../database/entities/device.entity';
+import { FeedingRecord } from '../../database/entities/feeding-record.entity';
 import { Pond } from '../../database/entities/pond.entity';
 import { PondAccessModule } from '../../common/guards/pond-access.module';
 import { MqttModule } from '../../mqtt/mqtt.module';
@@ -11,7 +12,7 @@ import { DeviceHealthService } from './device-health.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Device, Pond]),
+    TypeOrmModule.forFeature([Device, Pond, FeedingRecord]),
     PondAccessModule,
     MqttModule,
     AlertsModule,

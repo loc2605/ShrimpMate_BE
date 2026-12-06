@@ -22,7 +22,12 @@ export class TelemetryService {
     private readonly eventsGateway: EventsGateway,
   ) {}
 
-  async recordTelemetry(pondId: string, dto: RecordTelemetryDto, user?: User) {
+  async recordTelemetry(
+    pondId: string,
+    dto: RecordTelemetryDto,
+    user?: User,
+    options?: { deviceUid?: string },
+  ) {
     await this.ensurePondExists(pondId);
     if (user) {
       await this.pondAccessService.ensureCanAccess(user, pondId);
@@ -46,8 +51,12 @@ export class TelemetryService {
 
     const saved = await this.readingRepository.save(reading);
 
-    // Phát sự kiện real-time qua WebSocket cho dashboard và mobile
-    this.eventsGateway.broadcastTelemetry(pondId, saved as unknown as Record<string, unknown>);
+    // Phát duy nhất 1 sự kiện real-time qua WebSocket cho dashboard và mobile
+    this.eventsGateway.broadcastTelemetry(pondId, {
+      ...(saved as unknown as Record<string, unknown>),
+      readingId: saved.id,
+      ...(options?.deviceUid ? { deviceUid: options.deviceUid } : {}),
+    });
 
     // XỬ LÝ GÓI TIN ĐỆM GỬI BÙ (isBuffered = true):
     // Vẫn lưu vào CSDL cho biểu đồ & chuỗi thời gian, nhưng BỎ QUA kiểm tra ngưỡng cảnh báo tức thời

@@ -79,7 +79,8 @@ describe('normalizeMqttTelemetryTimestamp', () => {
 describe('MqttService heartbeat offline LWT handling', () => {
   let service: MqttService;
   let deviceRepository: { findOne: jest.Mock; save: jest.Mock };
-  let eventsGateway: { broadcastDeviceStatus: jest.Mock };
+  let eventsGateway: { broadcastDeviceStatus: jest.Mock; broadcastTelemetry: jest.Mock };
+  let telemetryService: { recordTelemetry: jest.Mock };
   let alertsService: { createAlert: jest.Mock; autoResolveOpenAlerts: jest.Mock };
 
   beforeEach(async () => {
@@ -87,7 +88,13 @@ describe('MqttService heartbeat offline LWT handling', () => {
       findOne: jest.fn(),
       save: jest.fn(async (dev) => dev),
     };
-    eventsGateway = { broadcastDeviceStatus: jest.fn() };
+    eventsGateway = {
+      broadcastDeviceStatus: jest.fn(),
+      broadcastTelemetry: jest.fn(),
+    };
+    telemetryService = {
+      recordTelemetry: jest.fn().mockResolvedValue({ id: 'reading-1' }),
+    };
     alertsService = {
       createAlert: jest.fn().mockResolvedValue({}),
       autoResolveOpenAlerts: jest.fn().mockResolvedValue([]),
@@ -97,7 +104,7 @@ describe('MqttService heartbeat offline LWT handling', () => {
       providers: [
         MqttService,
         { provide: ConfigService, useValue: { get: jest.fn() } },
-        { provide: TelemetryService, useValue: {} },
+        { provide: TelemetryService, useValue: telemetryService },
         { provide: getRepositoryToken(Device), useValue: deviceRepository },
         { provide: getRepositoryToken(FeedingRecord), useValue: {} },
         { provide: EventsGateway, useValue: eventsGateway },
@@ -187,5 +194,29 @@ describe('MqttService heartbeat offline LWT handling', () => {
     expect(alertsService.autoResolveOpenAlerts).toHaveBeenCalledWith('pond-1', ['DEVICE_OFFLINE'], {
       deviceId: 'dev-1',
     });
+  });
+
+  it('delegates telemetry recording with deviceUid without emitting a duplicate WebSocket telemetry event', async () => {
+    deviceRepository.findOne.mockResolvedValueOnce({
+      id: 'dev-1',
+      deviceUid: 'ESP32-01',
+      pondId: 'pond-1',
+      status: DeviceStatus.ONLINE,
+      lastSeenAt: new Date(),
+    });
+
+    await (service as any).processTelemetryMessage('shrimpmate/telemetry/ESP32-01', {
+      temperatureC: 29.5,
+      ph: 7.8,
+      dissolvedOxygenMgL: 5.5,
+    });
+
+    expect(telemetryService.recordTelemetry).toHaveBeenCalledWith(
+      'pond-1',
+      expect.objectContaining({ deviceId: 'dev-1', temperatureC: 29.5 }),
+      undefined,
+      { deviceUid: 'ESP32-01' },
+    );
+    expect(eventsGateway.broadcastTelemetry).not.toHaveBeenCalled();
   });
 });

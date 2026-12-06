@@ -1,3 +1,5 @@
+import { getVietnamDateKey, getVietnamDateParts } from '../../common/utils/vietnam-time.util';
+
 export interface FeedingRecordLike {
   status?: string | null;
   safetyDecision?: string | null;
@@ -32,14 +34,7 @@ export function toNumOrNull(value: unknown): number | null {
 }
 
 export function getLocalDateKey(dateInput: Date | string | number = new Date()): string {
-  const date = dateInput instanceof Date ? dateInput : new Date(dateInput);
-  if (Number.isNaN(date.getTime())) {
-    return '';
-  }
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return getVietnamDateKey(dateInput);
 }
 
 export function getDispensedAmountKg(record: FeedingRecordLike | null | undefined): number {
@@ -100,8 +95,7 @@ export function summarizeTodayFeeding(
   records: FeedingRecordLike[] = [],
   referenceDate: Date = new Date(),
 ): TodayFeedingSummary {
-  const dateKey = getLocalDateKey(referenceDate);
-  const todayDay = referenceDate.getDay();
+  const { dateKey, dayOfWeek: todayDay } = getVietnamDateParts(referenceDate);
 
   const todayRecords = records.filter((r) => {
     const ts = r.startedAt || r.createdAt;

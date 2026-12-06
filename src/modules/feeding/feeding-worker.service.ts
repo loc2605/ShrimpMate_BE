@@ -185,11 +185,29 @@ export class FeedingWorkerService {
     // TRƯỜNG HỢP 2: ĐƯỢC PHÉP CHO ĂN (ALLOWED hoặc ADJUSTED)
     const allowedAmount = evaluation.allowedAmountKg;
 
-    // Tìm xem đã tạo FeedingRecord cho Job này chưa (để không tạo trùng khi retry)
-    let feedingRecord = await this.recordRepository.findOne({
-      where: { scheduleId, status: FeedingStatus.RUNNING },
+    // Kiểm tra xem ao hoặc máy cho ăn đang có cữ ăn RUNNING hay không (tránh bắn chồng lệnh xuống phần cứng)
+    const existingRunning = await this.recordRepository.findOne({
+      where: [
+        { pondId, status: FeedingStatus.RUNNING },
+        { deviceId: feederDevice.id, status: FeedingStatus.RUNNING },
+      ],
       order: { startedAt: 'DESC' },
     });
+
+    const recentRetryCutoffMs = Date.now() - 15 * 60 * 1000;
+    const isSameRecentRetryRecord =
+      retryAttempt > 1 &&
+      existingRunning?.scheduleId === scheduleId &&
+      new Date(existingRunning.startedAt).getTime() >= recentRetryCutoffMs;
+
+    if (existingRunning && !isSameRecentRetryRecord) {
+      const busyReason = `Máy cho ăn đang bận thực hiện cữ ăn khác (${existingRunning.id}). Bỏ qua cữ [${scheduleName}] để tránh chồng lệnh.`;
+      this.logger.warn(`[FeedingWorker] ${busyReason}`);
+      return { success: false, status: 'SKIPPED', message: busyReason };
+    }
+
+    // Chỉ tái sử dụng FeedingRecord của đúng lần retry gần đây (không tái sử dụng nhầm record treo từ hôm trước)
+    let feedingRecord = isSameRecentRetryRecord ? existingRunning : null;
 
     if (!feedingRecord) {
       feedingRecord = this.recordRepository.create({

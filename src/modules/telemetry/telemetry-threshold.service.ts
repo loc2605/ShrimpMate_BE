@@ -8,6 +8,7 @@ import { AlertSeverity, AlertStatus, DeviceStatus } from '../../database/entitie
 import { AlertsService } from '../alerts/alerts.service';
 import { AlertCooldownService } from '../alerts/alert-cooldown.service';
 import { QCVN_02_19_REFERENCE, QCVN_02_19_WATER_LIMITS } from '../../common/constants/qcvn-02-19.constants';
+import { getVietnamDayBounds } from '../../common/utils/vietnam-time.util';
 import {
   ParameterThreshold,
   ThresholdViolation,
@@ -245,16 +246,7 @@ export class TelemetryThresholdService {
   }
 
   private async getDailyPhRange(reading: TelemetryReading): Promise<{ min: number; max: number } | undefined> {
-    const measurementTime = new Date(reading.measuredAt).getTime();
-    const vietnamOffsetMs = 7 * 60 * 60 * 1000;
-    const vietnamDate = new Date(measurementTime + vietnamOffsetMs);
-    const dayStartUtc = Date.UTC(
-      vietnamDate.getUTCFullYear(),
-      vietnamDate.getUTCMonth(),
-      vietnamDate.getUTCDate(),
-    ) - vietnamOffsetMs;
-    const dayStart = new Date(dayStartUtc);
-    const dayEnd = new Date(dayStartUtc + 24 * 60 * 60 * 1000);
+    const { startOfDay: dayStart, nextDayStart: dayEnd } = getVietnamDayBounds(reading.measuredAt);
 
     const result = await this.readingRepository
       .createQueryBuilder('reading')

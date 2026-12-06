@@ -1,6 +1,7 @@
 import {
 	BadGatewayException,
 	BadRequestException,
+	ConflictException,
 	Injectable,
 	NotFoundException,
 	ServiceUnavailableException,
@@ -31,6 +32,7 @@ import { AlertsService } from '../alerts/alerts.service';
 import { AiIntegrationService } from '../ai-integration/ai-integration.service';
 import { DeviceType } from '../../database/entities/enums';
 import { EventsGateway } from '../events/events.gateway';
+import { getVietnamDayBounds } from '../../common/utils/vietnam-time.util';
 import { summarizeTodayFeeding, TodayFeedingSummary } from './feeding-metrics.util';
 
 @Injectable()
@@ -90,10 +92,7 @@ export class FeedingService {
 		if (user) await this.pondAccessService.ensureCanAccess(user, pondId);
 
 		const now = new Date();
-		const startOfDay = new Date(now);
-		startOfDay.setHours(0, 0, 0, 0);
-		const endOfDay = new Date(now);
-		endOfDay.setHours(23, 59, 59, 999);
+		const { startOfDay, endOfDay } = getVietnamDayBounds(now);
 
 		const [schedules, todayRecords] = await Promise.all([
 			this.scheduleRepository.find({
@@ -269,6 +268,22 @@ export class FeedingService {
 			device = await this.deviceRepository.findOne({
 				where: { pondId, type: DeviceType.FEEDER },
 			});
+		}
+
+		// Chặn kích hoạt trùng cữ ăn khi ao hoặc máy cho ăn đang có cữ ở trạng thái RUNNING
+		const existingRunningRecord = await this.recordRepository.findOne({
+			where: device
+				? [
+						{ pondId, status: FeedingStatus.RUNNING },
+						{ deviceId: device.id, status: FeedingStatus.RUNNING },
+					]
+				: { pondId, status: FeedingStatus.RUNNING },
+			order: { startedAt: 'DESC' },
+		});
+		if (existingRunningRecord) {
+			throw new ConflictException(
+				`Ao nuôi hoặc máy cho ăn đang thực hiện cữ ăn khác (${existingRunningRecord.id}). Vui lòng chờ hoàn tất hoặc dừng cữ hiện tại trước khi kích hoạt cữ mới.`,
+			);
 		}
 
 		if (dto.scheduleId) {

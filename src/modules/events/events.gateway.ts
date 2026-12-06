@@ -15,6 +15,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Server, Socket } from 'socket.io';
 import { User } from '../../database/entities/user.entity';
+import { UserRole } from '../../database/entities/enums';
 import { PondAccessService } from '../../common/guards/pond-access.service';
 
 interface AuthenticatedSocket extends Socket {
@@ -51,6 +52,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       const user = await this.authenticateSocket(client);
       if (user) {
         client.user = user;
+        await this.joinAuthorizedNotificationRooms(client, user);
         this.logger.log(
           `[WS] Client đã kết nối & xác thực thành công: ${user.fullName} (${user.role}) - Socket: ${client.id}`,
         );
@@ -112,9 +114,13 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       };
     }
 
-    // 3. Gia nhập Room biệt lập cho ao này
+    // 3. Gia nhập Room biệt lập cho ao này (kèm room nhận thông báo ao)
     const room = `pond_${pondId}`;
     client.join(room);
+    client.join(`pond_alerts_${pondId}`);
+    if (client.user.role === UserRole.ADMIN) {
+      client.join('role_admin');
+    }
     this.logger.log(
       `[WS-Security] Cấp quyền thành công: [${client.user.fullName}] (${client.user.role}) đã vào room ${room}`,
     );
@@ -171,28 +177,53 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   }
 
   /**
-   * Phát sự kiện cữ ăn hoàn tất (Feeding Completed) tới đúng room ao nuôi và toàn bộ client
+   * Phát sự kiện cữ ăn hoàn tất (Feeding Completed) tới các client được phân quyền của ao và Admin
+   * (Dùng chuỗi .to() để Socket.IO tự động khử trùng, mỗi client chỉ nhận đúng 1 lần)
    */
   broadcastFeedingCompleted(pondId: string, recordData: Record<string, unknown>) {
     if (!this.server) return;
     const payload = { pondId, ...recordData, emittedAt: new Date().toISOString() };
-    this.server.to(`pond_${pondId}`).emit('feeding:completed', payload);
-    this.server.emit('feeding:completed', payload);
+    this.server
+      .to(`pond_${pondId}`)
+      .to(`pond_alerts_${pondId}`)
+      .to('role_admin')
+      .emit('feeding:completed', payload);
     this.logger.log(`[WS] Đã phát sự kiện feeding:completed cho ao ${pondId}: record ${recordData.recordId ?? ''}`);
   }
 
   /**
-   * Phát cảnh báo mới (Alert) tới đúng room ao nuôi và quản trị viên
+   * Phát cảnh báo mới / cập nhật (Alert) tới các client có quyền của ao và Admin
+   * (Không phát toàn namespace để tránh gửi trùng 2 lần và tránh rò rỉ dữ liệu giữa các trang trại)
    */
   broadcastAlert(alert: Record<string, unknown>) {
     if (!this.server) return;
     const payload = { ...alert, emittedAt: new Date().toISOString() };
     if (alert.pondId) {
-      this.server.to(`pond_${alert.pondId}`).emit('alert:new', payload);
+      this.server
+        .to(`pond_${alert.pondId}`)
+        .to(`pond_alerts_${alert.pondId}`)
+        .to('role_admin')
+        .emit('alert:new', payload);
+    } else {
+      this.server.to('role_admin').emit('alert:new', payload);
     }
-    // Phát cho toàn bộ quản trị viên SCADA
-    this.server.emit('alert:new', payload);
     this.logger.warn(`[WS] Đã phát sự kiện alert:new: ${alert.message || alert.type}`);
+  }
+
+  private async joinAuthorizedNotificationRooms(client: AuthenticatedSocket, user: User) {
+    if (user.role === UserRole.ADMIN) {
+      client.join('role_admin');
+      return;
+    }
+
+    const pondIds = await this.pondAccessService.findAssignedPondIds(user);
+    if (!pondIds || pondIds.length === 0) {
+      return;
+    }
+
+    for (const pondId of pondIds) {
+      client.join(`pond_alerts_${pondId}`);
+    }
   }
 
   /**

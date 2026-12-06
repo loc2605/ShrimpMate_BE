@@ -247,35 +247,24 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    const recorded = await this.telemetryService.recordTelemetry(pondId, {
-      deviceId: device?.id,
-      ph: data.ph,
-      dissolvedOxygenMgL: data.dissolvedOxygenMgL,
-      temperatureC: data.temperatureC,
-      salinityPpt: data.salinityPpt,
-      ammoniaMgL: data.ammoniaMgL,
-      tanMgL: data.tanMgL,
-      turbidityNtu: data.turbidityNtu,
-      isBuffered,
-      measuredAt: normalizedTimestamp.measuredAt,
-      rawData: normalizedTimestamp.rawData,
-    });
-
-    this.eventsGateway.broadcastTelemetry(pondId, {
-      readingId: recorded.id,
-      deviceId: device?.id,
-      deviceUid,
-      ph: data.ph,
-      dissolvedOxygenMgL: data.dissolvedOxygenMgL,
-      temperatureC: data.temperatureC,
-      salinityPpt: data.salinityPpt,
-      ammoniaMgL: data.ammoniaMgL,
-      tanMgL: data.tanMgL,
-      turbidityNtu: data.turbidityNtu,
-      isBuffered,
-      measuredAt: normalizedTimestamp.measuredAt,
-      rawData: normalizedTimestamp.rawData,
-    });
+    await this.telemetryService.recordTelemetry(
+      pondId,
+      {
+        deviceId: device?.id,
+        ph: data.ph,
+        dissolvedOxygenMgL: data.dissolvedOxygenMgL,
+        temperatureC: data.temperatureC,
+        salinityPpt: data.salinityPpt,
+        ammoniaMgL: data.ammoniaMgL,
+        tanMgL: data.tanMgL,
+        turbidityNtu: data.turbidityNtu,
+        isBuffered,
+        measuredAt: normalizedTimestamp.measuredAt,
+        rawData: normalizedTimestamp.rawData,
+      },
+      undefined,
+      { deviceUid },
+    );
 
     const rawData = data.rawData ?? {};
     const formatValue = (value: unknown, fractionDigits: number): string =>

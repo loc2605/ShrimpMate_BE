@@ -5,6 +5,7 @@ import { SafetyRule } from '../../database/entities/safety-rule.entity';
 import { TelemetryReading } from '../../database/entities/telemetry-reading.entity';
 import { Device } from '../../database/entities/device.entity';
 import { DeviceMode, DeviceStatus, SafetyDecision } from '../../database/entities/enums';
+import { getVietnamDateParts } from '../../common/utils/vietnam-time.util';
 
 export interface SafetyEvaluationResult {
   decision: SafetyDecision;
@@ -180,8 +181,8 @@ export class SafetyRuleEngineService {
         doSlopePerHour = Math.max(-2.5, Math.min(2.5, doSlopePerHour));
       }
 
-      // Chu kỳ ngày đêm (đêm/sáng sớm: tảo hô hấp làm DO tự nhiên giảm)
-      const currentHour = new Date().getHours();
+      // Chu kỳ ngày đêm theo giờ Việt Nam (đêm/sáng sớm: tảo hô hấp làm DO tự nhiên giảm)
+      const currentHour = getVietnamDateParts().hours;
       let diurnalDrop = 0;
       if (currentHour >= 18 || currentHour <= 6) {
         diurnalDrop = 0.35;

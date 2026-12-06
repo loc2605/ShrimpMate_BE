@@ -5,19 +5,30 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { QueryFailedError, Repository } from 'typeorm';
 import { Device } from '../../database/entities/device.entity';
+import { FeedingRecord } from '../../database/entities/feeding-record.entity';
 import { Pond } from '../../database/entities/pond.entity';
-import { DeviceMode, DeviceStatus, DeviceType, UserRole } from '../../database/entities/enums';
+import {
+  AlertSeverity,
+  DeviceMode,
+  DeviceStatus,
+  DeviceType,
+  FeedingStatus,
+  UserRole,
+} from '../../database/entities/enums';
 import { CreateDeviceDto } from './dto/create-device.dto';
 import { UpdateDeviceDto } from './dto/update-device.dto';
 import { ClaimDeviceDto } from './dto/claim-device.dto';
 import { User } from '../../database/entities/user.entity';
 import { PondAccessService } from '../../common/guards/pond-access.service';
 import { MqttService } from '../../mqtt/mqtt.service';
+import { AlertsService } from '../alerts/alerts.service';
+import { EventsGateway } from '../events/events.gateway';
 
 @Injectable()
 export class DevicesService {
@@ -28,6 +39,13 @@ export class DevicesService {
     private readonly pondRepository: Repository<Pond>,
     private readonly pondAccessService: PondAccessService,
     private readonly mqttService: MqttService,
+    @Optional()
+    @InjectRepository(FeedingRecord)
+    private readonly feedingRecordRepository?: Repository<FeedingRecord>,
+    @Optional()
+    private readonly eventsGateway?: EventsGateway,
+    @Optional()
+    private readonly alertsService?: AlertsService,
   ) { }
 
   async createDevice(createDeviceDto: CreateDeviceDto, user?: User) {
@@ -190,6 +208,66 @@ export class DevicesService {
     device.mode = DeviceMode.EMERGENCY_STOP;
     const saved = await this.deviceRepository.save(device);
 
+    const stopReason = 'Kích hoạt dừng khẩn cấp (Emergency Stop) từ hệ thống điều khiển';
+    const stoppedAt = new Date();
+
+    // 1. Chuyển ngay các cữ ăn đang RUNNING của thiết bị/ao này sang STOPPED để giao diện và DB không bị treo
+    if (this.feedingRecordRepository) {
+      const runningRecords = await this.feedingRecordRepository.find({
+        where:
+          device.type === DeviceType.FEEDER && device.pondId
+            ? [
+                { deviceId: device.id, status: FeedingStatus.RUNNING },
+                { pondId: device.pondId, status: FeedingStatus.RUNNING },
+              ]
+            : { deviceId: device.id, status: FeedingStatus.RUNNING },
+      });
+
+      for (const record of runningRecords) {
+        record.status = FeedingStatus.STOPPED;
+        record.finishedAt = stoppedAt;
+        record.stoppedReason = stopReason;
+        await this.feedingRecordRepository.save(record);
+
+        this.eventsGateway?.broadcastFeederStatus(record.pondId, {
+          recordId: record.id,
+          status: record.status,
+          actualAmountKg: record.actualAmountKg,
+          stoppedReason: record.stoppedReason,
+          finishedAt: record.finishedAt,
+        });
+      }
+    }
+
+    // 2. Phát cập nhật trạng thái thiết bị và tạo cảnh báo EMERGENCY_STOP
+    this.eventsGateway?.broadcastDeviceStatus(device.id, {
+      deviceUid: device.deviceUid,
+      name: device.name,
+      type: device.type,
+      status: device.status,
+      mode: device.mode,
+      pondId: device.pondId,
+      reason: stopReason,
+    });
+
+    if (device.pondId && this.alertsService) {
+      const pondName = device.pond?.name || device.pondId;
+      await this.alertsService.createAlert({
+        pondId: device.pondId,
+        deviceId: device.id,
+        type: 'EMERGENCY_STOP',
+        severity: AlertSeverity.CRITICAL,
+        message: `Đã kích hoạt DỪNG KHẨN CẤP (E-Stop) cho thiết bị [${device.name}] (${device.deviceUid}) tại ao "${pondName}".`,
+        metadata: {
+          deviceUid: device.deviceUid,
+          deviceType: device.type,
+          triggeredByUserId: user?.id ?? null,
+          stoppedAt: stoppedAt.toISOString(),
+        },
+      });
+    }
+
+    // 3. Phát lệnh STOP qua MQTT xuống phần cứng máy cho ăn
     if (device.type === DeviceType.FEEDER && device.deviceUid) {
       if (!this.mqttService.getIsConnected()) {
         throw new ServiceUnavailableException(
@@ -200,7 +278,7 @@ export class DevicesService {
       const sent = await this.mqttService.publishFeederCommand(device.deviceUid, {
         command: 'STOP',
         feedAmountKg: 0,
-        timestamp: new Date().toISOString(),
+        timestamp: stoppedAt.toISOString(),
       });
 
       if (!sent) {

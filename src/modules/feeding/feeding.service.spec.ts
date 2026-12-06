@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { CropSeason } from '../../database/entities/crop-season.entity';
@@ -16,11 +17,16 @@ import { FeedingService } from './feeding.service';
 
 describe('FeedingService', () => {
   let service: FeedingService;
-  let recordRepository: { find: jest.Mock };
+  let recordRepository: { find: jest.Mock; findOne: jest.Mock };
+  let deviceRepository: { findOne: jest.Mock };
 
   beforeEach(async () => {
     recordRepository = {
       find: jest.fn(),
+      findOne: jest.fn().mockResolvedValue(null),
+    };
+    deviceRepository = {
+      findOne: jest.fn().mockResolvedValue(null),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -29,7 +35,7 @@ describe('FeedingService', () => {
         { provide: getRepositoryToken(FeedingSchedule), useValue: { find: jest.fn().mockResolvedValue([]) } },
         { provide: getRepositoryToken(FeedingRecord), useValue: recordRepository },
         { provide: getRepositoryToken(Pond), useValue: { findOne: jest.fn().mockResolvedValue({ id: 'pond-1' }) } },
-        { provide: getRepositoryToken(Device), useValue: {} },
+        { provide: getRepositoryToken(Device), useValue: deviceRepository },
         {
           provide: getRepositoryToken(CropSeason),
           useValue: {
@@ -67,5 +73,25 @@ describe('FeedingService', () => {
     const result = await service.getFeedingRecommendation('pond-1');
 
     expect(result.feedLimits.totalFedTodayKg).toBe(2.3);
+  });
+
+  it('rejects creating a new feeding record while another session is already RUNNING', async () => {
+    deviceRepository.findOne.mockResolvedValueOnce({
+      id: 'feeder-1',
+      pondId: 'pond-1',
+      deviceUid: 'FEEDER-01',
+    });
+    recordRepository.findOne.mockResolvedValueOnce({
+      id: 'rec-running-1',
+      pondId: 'pond-1',
+      deviceId: 'feeder-1',
+      status: FeedingStatus.RUNNING,
+    });
+
+    await expect(
+      service.createRecord('pond-1', {
+        requestedAmountKg: 5,
+      } as any),
+    ).rejects.toThrow(ConflictException);
   });
 });

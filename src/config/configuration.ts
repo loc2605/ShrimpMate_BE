@@ -32,6 +32,12 @@ export default () => ({
       10,
     ),
   },
+  feeding: {
+    runningTimeoutMinutes: Number.parseInt(
+      process.env.FEEDING_RUNNING_TIMEOUT_MINUTES ?? '30',
+      10,
+    ),
+  },
   mail: {
     smtpHost: process.env.SMTP_HOST,
     smtpPort: Number.parseInt(process.env.SMTP_PORT ?? '587', 10),
