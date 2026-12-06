@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { TelemetryReading } from '../../database/entities/telemetry-reading.entity';
 import { Alert } from '../../database/entities/alert.entity';
 import { Device } from '../../database/entities/device.entity';
@@ -9,6 +9,7 @@ import { AlertsService } from '../alerts/alerts.service';
 import { AlertCooldownService } from '../alerts/alert-cooldown.service';
 import { QCVN_02_19_REFERENCE, QCVN_02_19_WATER_LIMITS } from '../../common/constants/qcvn-02-19.constants';
 import {
+  ParameterThreshold,
   ThresholdViolation,
   WATER_QUALITY_THRESHOLDS,
 } from './constants/water-threshold.constants';
@@ -40,11 +41,15 @@ export class TelemetryThresholdService {
         ? undefined
         : await this.getDailyPhRange(reading);
     const violations = this.detectViolations(reading, dailyPhRange);
+
+    // 3. Giải phóng cooldown và tự động đóng alert OPEN cho các thông số đã hồi phục
+    await this.handleRecoveredAlerts(reading, violations);
+
     if (violations.length === 0) {
       return [];
     }
 
-    // 3. Xử lý lưu Alert cho từng vi phạm có cơ chế debounce chống spam
+    // 4. Xử lý lưu Alert cho từng vi phạm có cơ chế debounce chống spam
     for (const violation of violations) {
       await this.processViolationAlert(reading, violation);
     }
@@ -269,6 +274,150 @@ export class TelemetryThresholdService {
     return { min: Number(result.minPh), max: Number(result.maxPh) };
   }
 
+  private collectRecoveredAlerts(
+    reading: TelemetryReading,
+    violations: ThresholdViolation[],
+  ): { alertTypes: string[]; values: Record<string, number> } {
+    const activeTypes = new Set(violations.map((v) => v.alertType));
+    const recoveredTypes: string[] = [];
+    const recoveredValues: Record<string, number> = {};
+
+    const parameterRules: Array<{
+      field: keyof Pick<
+        TelemetryReading,
+        | 'dissolvedOxygenMgL'
+        | 'ph'
+        | 'temperatureC'
+        | 'ammoniaMgL'
+        | 'salinityPpt'
+        | 'turbidityNtu'
+      >;
+      thresholdKey: keyof typeof WATER_QUALITY_THRESHOLDS;
+      criticalType: string;
+      warningType: string;
+    }> = [
+      {
+        field: 'dissolvedOxygenMgL',
+        thresholdKey: 'dissolvedOxygenMgL',
+        criticalType: 'CRITICAL_DO_LOW',
+        warningType: 'WARNING_DO_LOW',
+      },
+      {
+        field: 'ph',
+        thresholdKey: 'ph',
+        criticalType: 'CRITICAL_PH_OUT_OF_RANGE',
+        warningType: 'WARNING_PH_ABNORMAL',
+      },
+      {
+        field: 'temperatureC',
+        thresholdKey: 'temperatureC',
+        criticalType: 'CRITICAL_TEMPERATURE',
+        warningType: 'WARNING_TEMPERATURE',
+      },
+      {
+        field: 'ammoniaMgL',
+        thresholdKey: 'ammoniaMgL',
+        criticalType: 'CRITICAL_AMMONIA_HIGH',
+        warningType: 'WARNING_AMMONIA_HIGH',
+      },
+      {
+        field: 'salinityPpt',
+        thresholdKey: 'salinityPpt',
+        criticalType: 'CRITICAL_SALINITY',
+        warningType: 'WARNING_SALINITY',
+      },
+      {
+        field: 'turbidityNtu',
+        thresholdKey: 'turbidityNtu',
+        criticalType: 'CRITICAL_TURBIDITY_HIGH',
+        warningType: 'WARNING_TURBIDITY_HIGH',
+      },
+    ];
+
+    for (const rule of parameterRules) {
+      const rawValue = reading[rule.field];
+      if (rawValue === null || rawValue === undefined) {
+        continue;
+      }
+
+      const val = Number(rawValue);
+      if (!Number.isFinite(val)) {
+        continue;
+      }
+
+      const isCriticalActive = activeTypes.has(rule.criticalType);
+      const isWarningActive = activeTypes.has(rule.warningType);
+      const th = WATER_QUALITY_THRESHOLDS[rule.thresholdKey];
+
+      if (!isCriticalActive && !isWarningActive) {
+        if (this.isOutsideCriticalWithDeadband(val, th)) {
+          recoveredTypes.push(rule.criticalType);
+          recoveredValues[rule.field] = val;
+        }
+        if (this.isOutsideWarningWithDeadband(val, th)) {
+          recoveredTypes.push(rule.warningType);
+          recoveredValues[rule.field] = val;
+        }
+        continue;
+      }
+
+      if (!isCriticalActive && this.isOutsideCriticalWithDeadband(val, th)) {
+        recoveredTypes.push(rule.criticalType);
+        recoveredValues[rule.field] = val;
+      }
+    }
+
+    if (
+      reading.ph !== null &&
+      reading.ph !== undefined &&
+      Number.isFinite(Number(reading.ph)) &&
+      !activeTypes.has('WARNING_PH_DAILY_VARIATION')
+    ) {
+      recoveredTypes.push('WARNING_PH_DAILY_VARIATION');
+      recoveredValues.ph = Number(reading.ph);
+    }
+
+    return { alertTypes: recoveredTypes, values: recoveredValues };
+  }
+
+  private isOutsideCriticalWithDeadband(val: number, th: ParameterThreshold): boolean {
+    const deadband = th.criticalRecoveryDeadband ?? 0;
+    if (th.criticalMin !== undefined && val < th.criticalMin + deadband) {
+      return false;
+    }
+    if (th.criticalMax !== undefined && val > th.criticalMax - deadband) {
+      return false;
+    }
+    return true;
+  }
+
+  private isOutsideWarningWithDeadband(val: number, th: ParameterThreshold): boolean {
+    const deadband = th.warningRecoveryDeadband ?? 0;
+    if (th.warningMin !== undefined && val < th.warningMin + deadband) {
+      return false;
+    }
+    if (th.warningMax !== undefined && val > th.warningMax - deadband) {
+      return false;
+    }
+    return true;
+  }
+
+  private async handleRecoveredAlerts(
+    reading: TelemetryReading,
+    violations: ThresholdViolation[],
+  ): Promise<void> {
+    const { alertTypes, values } = this.collectRecoveredAlerts(reading, violations);
+    if (alertTypes.length === 0) {
+      return;
+    }
+
+    await this.alertCooldownService.releaseAlertLocks(reading.pondId, alertTypes);
+    await this.alertsService.autoResolveOpenAlerts(reading.pondId, alertTypes, {
+      readingId: reading.id,
+      values,
+    });
+  }
+
   private async processViolationAlert(reading: TelemetryReading, violation: ThresholdViolation) {
     // Cooldown phải tách theo loại cảnh báo, không chỉ theo chỉ số.
     // Như vậy cảnh báo nguy cấp (ví dụ pH < 7) không bị cảnh báo thường
@@ -282,37 +431,38 @@ export class TelemetryThresholdService {
       900,
     );
 
-    if (!isFirstBreach) {
-      // ĐANG TRONG THỜI GIAN COOLDOWN:
-      // Cập nhật giá trị đo mới nhất vào bản ghi Alert đang OPEN thay vì tạo bản tin mới gây spam
-      const existingAlert = await this.alertRepository.findOne({
-        where: {
-          pondId: reading.pondId,
-          type: violation.alertType,
-          status: AlertStatus.OPEN,
-        },
-        order: { triggeredAt: 'DESC' },
-      });
+    // 2. Kiểm tra trạng thái sự cố đang hoạt động (OPEN / ACKNOWLEDGED) trong CSDL.
+    // Nếu sự cố vẫn chưa hồi phục và chưa được Resolve thì KHÔNG tạo Alert trùng và KHÔNG lặp lại Email/SMS
+    // ngay cả khi cooldown 15 phút đã hết hạn hoặc server vừa restart mất bộ nhớ đệm in-memory.
+    const existingActiveAlert = await this.alertRepository.findOne({
+      where: {
+        pondId: reading.pondId,
+        type: violation.alertType,
+        status: In([AlertStatus.OPEN, AlertStatus.ACKNOWLEDGED]),
+      },
+      order: { triggeredAt: 'DESC' },
+    });
 
-      if (existingAlert) {
-        existingAlert.message = violation.message;
-        existingAlert.metadata = {
-          ...existingAlert.metadata,
+    if (!isFirstBreach || existingActiveAlert) {
+      if (existingActiveAlert) {
+        existingActiveAlert.message = violation.message;
+        existingActiveAlert.metadata = {
+          ...existingActiveAlert.metadata,
           latestValue: violation.currentValue,
           unit: violation.unit,
           lastBreachAt: new Date().toISOString(),
           readingId: reading.id,
-          repeatCount: Number(existingAlert.metadata?.repeatCount ?? 1) + 1,
+          repeatCount: Number(existingActiveAlert.metadata?.repeatCount ?? 1) + 1,
         };
-        await this.alertRepository.save(existingAlert);
+        await this.alertRepository.save(existingActiveAlert);
         this.logger.debug(
-          `[AlertCooldown] Debounce ao ${reading.pondId} (${violation.alertType}): Đã cập nhật giá trị mới nhất (${violation.currentValue} ${violation.unit}), không tạo thêm thông báo mới.`,
+          `[AlertCooldown] Debounce ao ${reading.pondId} (${violation.alertType}): Sự cố vẫn đang mở (${existingActiveAlert.status}), đã cập nhật giá trị mới nhất (${violation.currentValue} ${violation.unit}), không gửi lặp email.`,
         );
       }
       return;
     }
 
-    // 2. NẾU LẦN ĐẦU VI PHẠM HOẶC ĐÃ HẾT COOLDOWN: Tạo alert mới kèm Khuyến nghị can thiệp AI
+    // 3. CHỈ KHI LÀ SỰ CỐ MỚI (hoặc đã hồi phục/đã được Resolve trước đó): Tạo alert mới + phát WS & Email realtime
     const saved = await this.alertsService.createAlert({
       pondId: reading.pondId,
       deviceId: reading.deviceId ?? undefined,
@@ -337,11 +487,17 @@ export class TelemetryThresholdService {
     try {
       const device = await this.deviceRepository.findOne({ where: { id: deviceId } });
       if (device) {
+        const wasOffline = device.status === DeviceStatus.OFFLINE;
         device.lastSeenAt = new Date();
-        if (device.status === DeviceStatus.OFFLINE) {
+        if (wasOffline) {
           device.status = DeviceStatus.ONLINE;
         }
         await this.deviceRepository.save(device);
+        if (wasOffline && device.pondId) {
+          await this.alertsService.autoResolveOpenAlerts(device.pondId, ['DEVICE_OFFLINE'], {
+            deviceId: device.id,
+          });
+        }
       }
     } catch (err) {
       this.logger.error(`Không thể cập nhật heartbeat cho thiết bị ${deviceId}`, err);

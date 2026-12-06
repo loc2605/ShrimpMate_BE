@@ -210,12 +210,19 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     if (deviceUid) {
       device = await this.deviceRepository.findOne({ where: { deviceUid } });
       if (device) {
+        const wasOffline = device.status === DeviceStatus.OFFLINE;
         device.lastSeenAt = new Date();
         device.status = DeviceStatus.ONLINE;
         await this.deviceRepository.save(device);
 
         if (!pondId && device.pondId) {
           pondId = device.pondId;
+        }
+
+        if (wasOffline && device.pondId && this.alertsService?.autoResolveOpenAlerts) {
+          await this.alertsService.autoResolveOpenAlerts(device.pondId, ['DEVICE_OFFLINE'], {
+            deviceId: device.id,
+          });
         }
       }
     }
@@ -425,6 +432,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    const wasOffline = device.status === DeviceStatus.OFFLINE;
     device.lastSeenAt = new Date();
     device.status = DeviceStatus.ONLINE;
     if (data.firmwareVersion) {
@@ -438,6 +446,12 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       };
     }
     await this.deviceRepository.save(device);
+
+    if (wasOffline && device.pondId && this.alertsService?.autoResolveOpenAlerts) {
+      await this.alertsService.autoResolveOpenAlerts(device.pondId, ['DEVICE_OFFLINE'], {
+        deviceId: device.id,
+      });
+    }
 
     this.eventsGateway.broadcastDeviceStatus(device.id, {
       deviceUid: device.deviceUid,

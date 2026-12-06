@@ -12,6 +12,15 @@ export interface ParameterThreshold {
   warningMax?: number;
   criticalMin?: number;
   criticalMax?: number;
+  /**
+   * Vùng trễ (hysteresis/deadband) để xác nhận chỉ số đã thực sự thoát vùng nguy hiểm
+   * trước khi reset cooldown CRITICAL, tránh bão cảnh báo khi cảm biến dao động quanh biên.
+   */
+  criticalRecoveryDeadband?: number;
+  /**
+   * Vùng trễ cho biên WARNING <-> NORMAL để tránh dao động nhiễu nhỏ làm lặp email cảnh báo.
+   */
+  warningRecoveryDeadband?: number;
 }
 
 export interface ThresholdViolation {
@@ -34,6 +43,8 @@ export const WATER_QUALITY_THRESHOLDS: Record<string, ParameterThreshold> = {
     warningMax: 8.8,
     criticalMin: QCVN_02_19_WATER_LIMITS.ph.min,
     criticalMax: QCVN_02_19_WATER_LIMITS.ph.max,
+    criticalRecoveryDeadband: 0.1,
+    warningRecoveryDeadband: 0.05,
   },
   dissolvedOxygenMgL: {
     name: 'Oxy hòa tan (DO)',
@@ -42,6 +53,8 @@ export const WATER_QUALITY_THRESHOLDS: Record<string, ParameterThreshold> = {
     optimalMax: 12.0,
     warningMin: 4.0,
     criticalMin: QCVN_02_19_WATER_LIMITS.dissolvedOxygenMgL.min,
+    criticalRecoveryDeadband: 0.2,
+    warningRecoveryDeadband: 0.15,
   },
   temperatureC: {
     name: 'Nhiệt độ nước',
@@ -52,6 +65,8 @@ export const WATER_QUALITY_THRESHOLDS: Record<string, ParameterThreshold> = {
     warningMax: 32.0,
     criticalMin: QCVN_02_19_WATER_LIMITS.temperatureC.min,
     criticalMax: QCVN_02_19_WATER_LIMITS.temperatureC.max,
+    criticalRecoveryDeadband: 0.5,
+    warningRecoveryDeadband: 0.3,
   },
   salinityPpt: {
     name: 'Độ mặn',
@@ -62,6 +77,8 @@ export const WATER_QUALITY_THRESHOLDS: Record<string, ParameterThreshold> = {
     warningMax: 30.0,
     criticalMin: QCVN_02_19_WATER_LIMITS.salinityPpt.min,
     criticalMax: QCVN_02_19_WATER_LIMITS.salinityPpt.max,
+    criticalRecoveryDeadband: 0.5,
+    warningRecoveryDeadband: 0.3,
   },
   ammoniaMgL: {
     name: 'Ammonia (NH3)',
@@ -70,6 +87,8 @@ export const WATER_QUALITY_THRESHOLDS: Record<string, ParameterThreshold> = {
     optimalMax: 0.05,
     warningMax: 0.1,
     criticalMax: QCVN_02_19_WATER_LIMITS.ammoniaMgL.maxExclusive,
+    criticalRecoveryDeadband: 0.05,
+    warningRecoveryDeadband: 0.01,
   },
   turbidityNtu: {
     // QCVN specifies water transparency in cm, not turbidity in NTU.
@@ -79,5 +98,7 @@ export const WATER_QUALITY_THRESHOLDS: Record<string, ParameterThreshold> = {
     optimalMax: 40.0,
     warningMax: 60.0,
     criticalMax: 80.0,
+    criticalRecoveryDeadband: 2.0,
+    warningRecoveryDeadband: 2.0,
   },
 };

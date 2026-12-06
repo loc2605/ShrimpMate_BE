@@ -1,4 +1,5 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { FindOptionsWhere, In, Repository } from 'typeorm';
 import { Alert } from '../../database/entities/alert.entity';
@@ -33,6 +34,7 @@ export class AlertsService {
     private readonly pondAccessService: PondAccessService,
     private readonly notificationsService: NotificationsService,
     private readonly eventsGateway: EventsGateway,
+    @Optional() private readonly configService?: ConfigService,
   ) {}
 
   async getAllAlerts(user: User, queryDto?: QueryAlertDto) {
@@ -271,10 +273,27 @@ export class AlertsService {
     // 4. Phát sự kiện WebSocket tức thì tới màn hình SCADA
     this.eventsGateway.broadcastAlert(targetAlert as any);
 
-    // 5. Gửi Email thông báo cho mọi mức độ cảnh báo (SMS chỉ gửi khi CRITICAL bên trong NotificationsService)
-    this.notificationsService.notifyAlert(targetAlert, { broadcast: false }).catch((err) => {
-      this.logger.error('Lỗi khi gửi thông báo cho alert:', err);
-    });
+    // 5. Gửi Email thông báo realtime kèm khóa chống spam burst riêng cho kênh Email/SMS
+    const notificationScope =
+      data.type === 'DEVICE_OFFLINE' && data.deviceId
+        ? `${data.type}:${data.deviceId}`
+        : data.type;
+    const emailCooldownSeconds = this.resolveNotificationCooldownSeconds(data.severity);
+    const shouldNotifyExternal = await this.alertCooldownService.acquireNotificationLock(
+      data.pondId,
+      notificationScope,
+      emailCooldownSeconds,
+    );
+
+    if (shouldNotifyExternal) {
+      this.notificationsService.notifyAlert(targetAlert, { broadcast: false }).catch((err) => {
+        this.logger.error('Lỗi khi gửi thông báo cho alert:', err);
+      });
+    } else {
+      this.logger.log(
+        `[AlertEmailThrottle] Bỏ qua gửi lặp email/SMS cho ao ${data.pondId} [${notificationScope}] trong thời gian chống spam (${emailCooldownSeconds}s). Cảnh báo vẫn đã phát realtime qua WebSocket.`,
+      );
+    }
 
     return targetAlert;
   }
@@ -311,8 +330,96 @@ export class AlertsService {
     alert.status = AlertStatus.RESOLVED;
     alert.resolvedAt = new Date();
     const updated = await this.alertRepository.save(alert);
+    await this.alertCooldownService.releaseAlertLock(alert.pondId, alert.type);
     this.eventsGateway.broadcastAlert(updated as any);
     return updated;
+  }
+
+  async autoResolveOpenAlerts(
+    pondId: string,
+    alertTypes: string[],
+    recoveryMetadata?: {
+      readingId?: string;
+      deviceId?: string;
+      recoveredAt?: Date;
+      values?: Record<string, number>;
+    },
+  ): Promise<Alert[]> {
+    const uniqueTypes = Array.from(new Set(alertTypes)).filter(Boolean);
+    if (uniqueTypes.length === 0) {
+      return [];
+    }
+
+    const where: FindOptionsWhere<Alert> = {
+      pondId,
+      type: In(uniqueTypes),
+      status: In([AlertStatus.OPEN, AlertStatus.ACKNOWLEDGED]),
+    };
+    if (recoveryMetadata?.deviceId) {
+      where.deviceId = recoveryMetadata.deviceId;
+    }
+
+    const openAlerts = await this.alertRepository.find({ where });
+
+    if (openAlerts.length === 0) {
+      return [];
+    }
+
+    const resolvedAt = recoveryMetadata?.recoveredAt ?? new Date();
+    const resolvedAlerts: Alert[] = [];
+
+    for (const alert of openAlerts) {
+      alert.status = AlertStatus.RESOLVED;
+      alert.resolvedAt = resolvedAt;
+      alert.metadata = {
+        ...alert.metadata,
+        autoResolved: true,
+        autoResolvedAt: resolvedAt.toISOString(),
+        ...(recoveryMetadata?.readingId
+          ? { recoveryReadingId: recoveryMetadata.readingId }
+          : {}),
+        ...(recoveryMetadata?.values
+          ? { recoveryValues: recoveryMetadata.values }
+          : {}),
+      };
+
+      const saved = await this.alertRepository.save(alert);
+      const populated = await this.alertRepository.findOne({
+        where: { id: saved.id },
+        relations: { pond: true, device: true, aiRecommendation: true },
+      });
+      const targetAlert = populated || saved;
+      this.eventsGateway.broadcastAlert(targetAlert as any);
+      resolvedAlerts.push(targetAlert);
+    }
+
+    this.logger.log(
+      `[AlertAutoResolved] Tự động đóng ${resolvedAlerts.length} cảnh báo đang mở cho ao ${pondId} (${uniqueTypes.join(', ')}) do thông số/thiết bị đã hồi phục.`,
+    );
+
+    return resolvedAlerts;
+  }
+
+  private resolveNotificationCooldownSeconds(severity: AlertSeverity): number {
+    const isCritical = severity === AlertSeverity.CRITICAL;
+    const envValue = isCritical
+      ? process.env.ALERT_EMAIL_COOLDOWN_CRITICAL_SECONDS
+      : process.env.ALERT_EMAIL_COOLDOWN_WARNING_SECONDS;
+    if (envValue !== undefined) {
+      const parsed = Number.parseInt(envValue, 10);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        return parsed;
+      }
+    }
+
+    const defaultSeconds = isCritical ? 60 : 600;
+    const configured = this.configService?.get<number>(
+      isCritical ? 'alerts.criticalEmailCooldownSeconds' : 'alerts.warningEmailCooldownSeconds',
+      defaultSeconds,
+    );
+    return configured !== undefined && Number.isFinite(configured) && configured >= 0
+      ? configured
+      : defaultSeconds;
   }
 
   private async ensurePondExists(pondId: string) {

@@ -80,7 +80,7 @@ describe('MqttService heartbeat offline LWT handling', () => {
   let service: MqttService;
   let deviceRepository: { findOne: jest.Mock; save: jest.Mock };
   let eventsGateway: { broadcastDeviceStatus: jest.Mock };
-  let alertsService: { createAlert: jest.Mock };
+  let alertsService: { createAlert: jest.Mock; autoResolveOpenAlerts: jest.Mock };
 
   beforeEach(async () => {
     deviceRepository = {
@@ -88,7 +88,10 @@ describe('MqttService heartbeat offline LWT handling', () => {
       save: jest.fn(async (dev) => dev),
     };
     eventsGateway = { broadcastDeviceStatus: jest.fn() };
-    alertsService = { createAlert: jest.fn().mockResolvedValue({}) };
+    alertsService = {
+      createAlert: jest.fn().mockResolvedValue({}),
+      autoResolveOpenAlerts: jest.fn().mockResolvedValue([]),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -159,5 +162,30 @@ describe('MqttService heartbeat offline LWT handling', () => {
     });
 
     expect(alertsService.createAlert).not.toHaveBeenCalled();
+  });
+
+  it('auto-resolves DEVICE_OFFLINE alert when an offline device comes back online', async () => {
+    const offlineDevice = {
+      id: 'dev-1',
+      deviceUid: 'ESP32-01',
+      name: 'Trạm cảm biến Ao 1',
+      type: DeviceType.SENSOR_NODE,
+      status: DeviceStatus.OFFLINE,
+      pondId: 'pond-1',
+      pond: { id: 'pond-1', name: 'Ao 1' },
+      lastSeenAt: new Date(),
+    };
+    deviceRepository.findOne.mockResolvedValueOnce(offlineDevice);
+
+    await (service as any).processHeartbeatMessage('shrimpmate/devices/ESP32-01/heartbeat', {
+      deviceUid: 'ESP32-01',
+      status: 'online',
+      timestamp: new Date().toISOString(),
+    });
+
+    expect(offlineDevice.status).toBe(DeviceStatus.ONLINE);
+    expect(alertsService.autoResolveOpenAlerts).toHaveBeenCalledWith('pond-1', ['DEVICE_OFFLINE'], {
+      deviceId: 'dev-1',
+    });
   });
 });

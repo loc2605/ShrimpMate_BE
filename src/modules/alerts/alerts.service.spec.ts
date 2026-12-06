@@ -12,7 +12,18 @@ import { AlertsService } from './alerts.service';
 
 describe('AlertsService', () => {
   let service: AlertsService;
-  let alertRepository: { create: jest.Mock; save: jest.Mock; findOne: jest.Mock };
+  let alertRepository: {
+    create: jest.Mock;
+    save: jest.Mock;
+    findOne: jest.Mock;
+    find: jest.Mock;
+  };
+  let alertCooldownService: {
+    getAquacultureRecommendation: jest.Mock;
+    releaseAlertLock: jest.Mock;
+    acquireNotificationLock: jest.Mock;
+  };
+  let pondAccessService: { ensureCanAccess: jest.Mock };
   let notificationsService: { notifyAlert: jest.Mock };
   let eventsGateway: { broadcastAlert: jest.Mock };
 
@@ -29,6 +40,15 @@ describe('AlertsService', () => {
         message: 'Cữ ăn bị chặn',
         triggeredAt: new Date('2026-12-01T09:00:00Z'),
       })),
+      find: jest.fn().mockResolvedValue([]),
+    };
+    alertCooldownService = {
+      getAquacultureRecommendation: jest.fn().mockReturnValue('Kiểm tra ao'),
+      releaseAlertLock: jest.fn().mockResolvedValue(undefined),
+      acquireNotificationLock: jest.fn().mockResolvedValue(true),
+    };
+    pondAccessService = {
+      ensureCanAccess: jest.fn().mockResolvedValue(undefined),
     };
     notificationsService = {
       notifyAlert: jest.fn().mockResolvedValue(undefined),
@@ -54,9 +74,9 @@ describe('AlertsService', () => {
         },
         {
           provide: AlertCooldownService,
-          useValue: { getAquacultureRecommendation: jest.fn().mockReturnValue('Kiểm tra ao') },
+          useValue: alertCooldownService,
         },
-        { provide: PondAccessService, useValue: {} },
+        { provide: PondAccessService, useValue: pondAccessService },
         { provide: NotificationsService, useValue: notificationsService },
         { provide: EventsGateway, useValue: eventsGateway },
       ],
@@ -92,4 +112,108 @@ describe('AlertsService', () => {
       );
     },
   );
+
+  it('releases cooldown lock and broadcasts update when resolving an alert manually', async () => {
+    const existingAlert = {
+      id: 'alert-temp-1',
+      pondId: 'pond-1',
+      type: 'CRITICAL_TEMPERATURE',
+      severity: AlertSeverity.CRITICAL,
+      status: AlertStatus.OPEN,
+      message: 'Nhiệt độ nước cực đoan',
+      triggeredAt: new Date('2026-12-01T09:00:00Z'),
+      resolvedAt: null,
+    };
+    alertRepository.findOne.mockResolvedValueOnce(existingAlert);
+
+    const updated = await service.resolveAlert('alert-temp-1', { id: 'user-1' } as any);
+
+    expect(updated.status).toBe(AlertStatus.RESOLVED);
+    expect(updated.resolvedAt).toBeInstanceOf(Date);
+    expect(alertCooldownService.releaseAlertLock).toHaveBeenCalledWith(
+      'pond-1',
+      'CRITICAL_TEMPERATURE',
+    );
+    expect(eventsGateway.broadcastAlert).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'alert-temp-1', status: AlertStatus.RESOLVED }),
+    );
+  });
+
+  it('auto-resolves matching OPEN alerts with recovery metadata and broadcasts updates', async () => {
+    const openAlert = {
+      id: 'alert-temp-1',
+      pondId: 'pond-1',
+      type: 'CRITICAL_TEMPERATURE',
+      severity: AlertSeverity.CRITICAL,
+      status: AlertStatus.OPEN,
+      message: 'Nhiệt độ nước cực đoan: 17 °C',
+      metadata: { parameter: 'temperatureC', currentValue: 17 },
+    };
+    alertRepository.find.mockResolvedValueOnce([openAlert]);
+    alertRepository.findOne.mockResolvedValueOnce({
+      ...openAlert,
+      status: AlertStatus.RESOLVED,
+      metadata: { ...openAlert.metadata, autoResolved: true },
+    });
+
+    const resolved = await service.autoResolveOpenAlerts(
+      'pond-1',
+      ['CRITICAL_TEMPERATURE', 'WARNING_TEMPERATURE'],
+      { readingId: 'reading-ok', values: { temperatureC: 29 } },
+    );
+
+    expect(resolved).toHaveLength(1);
+    expect(alertRepository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'alert-temp-1',
+        status: AlertStatus.RESOLVED,
+        metadata: expect.objectContaining({
+          autoResolved: true,
+          recoveryReadingId: 'reading-ok',
+          recoveryValues: { temperatureC: 29 },
+        }),
+      }),
+    );
+    expect(eventsGateway.broadcastAlert).toHaveBeenCalledTimes(1);
+  });
+
+  it('still broadcasts WebSocket realtime but suppresses duplicate email when notification cooldown is active', async () => {
+    alertCooldownService.acquireNotificationLock.mockResolvedValueOnce(false);
+    alertRepository.findOne.mockResolvedValueOnce({
+      id: 'alert-2',
+      pondId: 'pond-1',
+      deviceId: 'dev-1',
+      type: 'DEVICE_OFFLINE',
+      severity: AlertSeverity.WARNING,
+      status: AlertStatus.OPEN,
+      message: 'Thiết bị mất kết nối',
+      triggeredAt: new Date('2026-12-01T09:00:00Z'),
+    });
+
+    await service.createAlert({
+      pondId: 'pond-1',
+      deviceId: 'dev-1',
+      type: 'DEVICE_OFFLINE',
+      severity: AlertSeverity.WARNING,
+      message: 'Thiết bị mất kết nối',
+    });
+
+    expect(alertCooldownService.acquireNotificationLock).toHaveBeenCalledWith(
+      'pond-1',
+      'DEVICE_OFFLINE:dev-1',
+      600,
+    );
+    expect(eventsGateway.broadcastAlert).toHaveBeenCalledTimes(1);
+    expect(notificationsService.notifyAlert).not.toHaveBeenCalled();
+  });
+
+  it('does nothing in autoResolveOpenAlerts when no OPEN alerts exist', async () => {
+    alertRepository.find.mockResolvedValueOnce([]);
+
+    const resolved = await service.autoResolveOpenAlerts('pond-1', ['CRITICAL_TEMPERATURE']);
+
+    expect(resolved).toEqual([]);
+    expect(alertRepository.save).not.toHaveBeenCalled();
+    expect(eventsGateway.broadcastAlert).not.toHaveBeenCalled();
+  });
 });

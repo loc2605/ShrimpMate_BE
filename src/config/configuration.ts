@@ -22,6 +22,16 @@ export default () => ({
       ? Number.parseInt(process.env.DEVICE_STALE_TIMEOUT_SECONDS, 10)
       : undefined,
   },
+  alerts: {
+    criticalEmailCooldownSeconds: Number.parseInt(
+      process.env.ALERT_EMAIL_COOLDOWN_CRITICAL_SECONDS ?? '60',
+      10,
+    ),
+    warningEmailCooldownSeconds: Number.parseInt(
+      process.env.ALERT_EMAIL_COOLDOWN_WARNING_SECONDS ?? '600',
+      10,
+    ),
+  },
   mail: {
     smtpHost: process.env.SMTP_HOST,
     smtpPort: Number.parseInt(process.env.SMTP_PORT ?? '587', 10),

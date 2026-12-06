@@ -63,17 +63,18 @@ export class AlertCooldownService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /**
-   * Kiểm tra và thiết lập Cooldown Lock (Atomic SET NX)
-   * Trả về true nếu là LẦN ĐẦU TIÊN (được phép gửi cảnh báo), false nếu ĐANG TRONG COOLDOWN (chống spam)
-   * Lệnh Redis: SET alert:cooldown:{pondId}:{metric} 1 EX 900 NX
-   */
-  async acquireAlertLock(
-    pondId: string,
-    metricOrType: string,
-    ttlSeconds: number = 900,
-  ): Promise<boolean> {
-    const key = `alert:cooldown:${pondId}:${metricOrType}`;
+  private buildCooldownKey(pondId: string, metricOrType: string): string {
+    return `alert:cooldown:${pondId}:${metricOrType}`;
+  }
+
+  private buildNotificationCooldownKey(pondId: string, scopeKey: string): string {
+    return `alert:notify-cooldown:${pondId}:${scopeKey}`;
+  }
+
+  private async acquireKeyLock(key: string, ttlSeconds: number): Promise<boolean> {
+    if (ttlSeconds <= 0) {
+      return true;
+    }
 
     if (this.isRedisConnected && this.redisClient) {
       try {
@@ -92,7 +93,64 @@ export class AlertCooldownService implements OnModuleInit, OnModuleDestroy {
     }
 
     this.inMemoryCooldowns.set(key, now + ttlSeconds * 1000);
-    return true; // Được phép tạo cảnh báo mới
+    return true;
+  }
+
+  /**
+   * Kiểm tra và thiết lập Cooldown Lock (Atomic SET NX)
+   * Trả về true nếu là LẦN ĐẦU TIÊN (được phép gửi cảnh báo), false nếu ĐANG TRONG COOLDOWN (chống spam)
+   * Lệnh Redis: SET alert:cooldown:{pondId}:{metric} 1 EX 900 NX
+   */
+  async acquireAlertLock(
+    pondId: string,
+    metricOrType: string,
+    ttlSeconds: number = 900,
+  ): Promise<boolean> {
+    return this.acquireKeyLock(this.buildCooldownKey(pondId, metricOrType), ttlSeconds);
+  }
+
+  /**
+   * Khóa chống spam riêng cho kênh Email/SMS (tách biệt với khóa alert để WebSocket vẫn realtime
+   * ngay cả khi thông số hoặc thiết bị dao động/chập chờn liên tục).
+   */
+  async acquireNotificationLock(
+    pondId: string,
+    scopeKey: string,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    return this.acquireKeyLock(this.buildNotificationCooldownKey(pondId, scopeKey), ttlSeconds);
+  }
+
+  /**
+   * Giải phóng khóa Cooldown cho 1 loại cảnh báo khi thông số đã hồi phục hoặc alert được resolve.
+   */
+  async releaseAlertLock(pondId: string, metricOrType: string): Promise<void> {
+    await this.releaseAlertLocks(pondId, [metricOrType]);
+  }
+
+  /**
+   * Giải phóng hàng loạt khóa Cooldown cho các loại cảnh báo đã hồi phục của cùng 1 ao.
+   */
+  async releaseAlertLocks(pondId: string, metricsOrTypes: string[]): Promise<void> {
+    const uniqueTypes = Array.from(new Set(metricsOrTypes)).filter(Boolean);
+    if (uniqueTypes.length === 0) {
+      return;
+    }
+
+    const keys = uniqueTypes.map((type) => this.buildCooldownKey(pondId, type));
+
+    // Luôn xóa cả in-memory để tránh lệch trạng thái khi Redis vừa reconnect
+    for (const key of keys) {
+      this.inMemoryCooldowns.delete(key);
+    }
+
+    if (this.isRedisConnected && this.redisClient) {
+      try {
+        await this.redisClient.del(...keys);
+      } catch (err: any) {
+        this.logger.warn(`[AlertCooldown] Lỗi Redis DEL: ${err.message}. Đã xóa khóa ở bộ nhớ đệm.`);
+      }
+    }
   }
 
   /**
