@@ -26,7 +26,7 @@ export class TelemetryService {
     pondId: string,
     dto: RecordTelemetryDto,
     user?: User,
-    options?: { deviceUid?: string },
+    options?: { deviceUid?: string; skipDeviceHeartbeat?: boolean },
   ) {
     await this.ensurePondExists(pondId);
     if (user) {
@@ -70,7 +70,9 @@ export class TelemetryService {
     }
 
     // Kích hoạt kiểm tra ngưỡng nước và tự động sinh cảnh báo nếu vượt ngưỡng (chỉ áp dụng dữ liệu real-time)
-    const violations = await this.telemetryThresholdService.checkThresholds(saved);
+    const violations = await this.telemetryThresholdService.checkThresholds(saved, {
+      skipDeviceHeartbeat: options?.skipDeviceHeartbeat,
+    });
 
     return {
       ...saved,

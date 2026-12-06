@@ -15,6 +15,14 @@ import { entities } from './entities';
         migrations: [__dirname + '/migrations/*{.js,.ts}'],
         synchronize: false,
         migrationsRun: true,
+        extra: {
+          max: configService.get<number>('database.poolMax', 20),
+          idleTimeoutMillis: configService.get<number>('database.poolIdleTimeoutMs', 30000),
+          connectionTimeoutMillis: configService.get<number>(
+            'database.poolConnectionTimeoutMs',
+            5000,
+          ),
+        },
       }),
     }),
   ],

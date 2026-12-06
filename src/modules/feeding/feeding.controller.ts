@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
@@ -54,8 +54,18 @@ export class FeedingController {
 
 	@Get('ponds/:pondId/feeding-records')
 	@Roles(UserRole.ADMIN, UserRole.MANAGER, UserRole.FARMER)
-	findRecords(@Param('pondId') pondId: string, @CurrentUser() user: User) {
-		return this.feedingService.findRecordsByPond(pondId, user);
+	findRecords(
+		@Param('pondId') pondId: string,
+		@CurrentUser() user: User,
+		@Query('limit') limit?: string,
+		@Query('offset') offset?: string,
+	) {
+		const parsedLimit = limit !== undefined ? Number.parseInt(limit, 10) : undefined;
+		const parsedOffset = offset !== undefined ? Number.parseInt(offset, 10) : undefined;
+		return this.feedingService.findRecordsByPond(pondId, user, {
+			limit: Number.isFinite(parsedLimit) ? parsedLimit : undefined,
+			offset: Number.isFinite(parsedOffset) ? parsedOffset : undefined,
+		});
 	}
 
 	@Post('ponds/:pondId/feeding-records')

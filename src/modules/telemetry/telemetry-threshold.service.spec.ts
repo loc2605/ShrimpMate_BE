@@ -48,6 +48,8 @@ describe('TelemetryThresholdService QCVN water limits', () => {
       autoResolveOpenAlerts: jest.fn().mockResolvedValue([]),
     };
 
+    const findOneDevice = jest.fn();
+    const updateDevice = jest.fn();
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         TelemetryThresholdService,
@@ -56,13 +58,17 @@ describe('TelemetryThresholdService QCVN water limits', () => {
           provide: getRepositoryToken(TelemetryReading),
           useValue: { createQueryBuilder: jest.fn().mockReturnValue(dailyPhQuery) },
         },
-        { provide: getRepositoryToken(Device), useValue: {} },
+        {
+          provide: getRepositoryToken(Device),
+          useValue: { findOne: findOneDevice, update: updateDevice },
+        },
         { provide: AlertsService, useValue: alertsService },
         { provide: AlertCooldownService, useValue: alertCooldownService },
       ],
     }).compile();
 
     service = module.get<TelemetryThresholdService>(TelemetryThresholdService);
+    (service as any).__deviceMocks = { findOneDevice, updateDevice };
   });
 
   it('uses QCVN boundary conditions for DO, temperature, salinity, and NH3', async () => {
@@ -120,6 +126,29 @@ describe('TelemetryThresholdService QCVN water limits', () => {
         expect.objectContaining({ alertType: 'WARNING_PH_DAILY_VARIATION', currentValue: 0.6 }),
       ]),
     );
+  });
+
+  it('skips duplicate device heartbeat update when skipDeviceHeartbeat=true', async () => {
+    const reading = {
+      id: 'reading-3',
+      pondId: 'pond-1',
+      deviceId: 'dev-1',
+      measuredAt: new Date(),
+      ph: null,
+      dissolvedOxygenMgL: null,
+      temperatureC: 29.5,
+      salinityPpt: null,
+      ammoniaMgL: null,
+      turbidityNtu: null,
+      rawData: {},
+      isBuffered: false,
+    } as TelemetryReading;
+
+    await service.checkThresholds(reading, { skipDeviceHeartbeat: true });
+
+    const { findOneDevice, updateDevice } = (service as any).__deviceMocks;
+    expect(findOneDevice).not.toHaveBeenCalled();
+    expect(updateDevice).not.toHaveBeenCalled();
   });
 });
 

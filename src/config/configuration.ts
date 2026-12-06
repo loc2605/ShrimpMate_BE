@@ -5,6 +5,12 @@ export default () => ({
   },
   database: {
     url: process.env.DATABASE_URL,
+    poolMax: Number.parseInt(process.env.DB_POOL_MAX ?? '20', 10),
+    poolIdleTimeoutMs: Number.parseInt(process.env.DB_POOL_IDLE_TIMEOUT_MS ?? '30000', 10),
+    poolConnectionTimeoutMs: Number.parseInt(
+      process.env.DB_POOL_CONNECTION_TIMEOUT_MS ?? '5000',
+      10,
+    ),
   },
   redis: {
     host: process.env.REDIS_HOST ?? 'localhost',

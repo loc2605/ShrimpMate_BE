@@ -30,9 +30,12 @@ export class TelemetryThresholdService {
     private readonly alertCooldownService: AlertCooldownService,
   ) {}
 
-  async checkThresholds(reading: TelemetryReading): Promise<ThresholdViolation[]> {
-    // 1. Cập nhật thiết bị liên quan nếu có deviceId
-    if (reading.deviceId) {
+  async checkThresholds(
+    reading: TelemetryReading,
+    options?: { skipDeviceHeartbeat?: boolean },
+  ): Promise<ThresholdViolation[]> {
+    // 1. Cập nhật thiết bị liên quan nếu có deviceId (bỏ qua nếu MqttService vừa cập nhật ngay trước đó)
+    if (reading.deviceId && !options?.skipDeviceHeartbeat) {
       await this.updateDeviceHeartbeat(reading.deviceId);
     }
 
@@ -477,14 +480,19 @@ export class TelemetryThresholdService {
 
   private async updateDeviceHeartbeat(deviceId: string) {
     try {
-      const device = await this.deviceRepository.findOne({ where: { id: deviceId } });
+      const device = await this.deviceRepository.findOne({
+        where: { id: deviceId },
+        select: { id: true, status: true, pondId: true },
+      });
       if (device) {
         const wasOffline = device.status === DeviceStatus.OFFLINE;
-        device.lastSeenAt = new Date();
-        if (wasOffline) {
-          device.status = DeviceStatus.ONLINE;
-        }
-        await this.deviceRepository.save(device);
+        const now = new Date();
+        await this.deviceRepository.update(
+          device.id,
+          wasOffline
+            ? { lastSeenAt: now, status: DeviceStatus.ONLINE }
+            : { lastSeenAt: now },
+        );
         if (wasOffline && device.pondId) {
           await this.alertsService.autoResolveOpenAlerts(device.pondId, ['DEVICE_OFFLINE'], {
             deviceId: device.id,

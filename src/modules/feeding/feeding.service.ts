@@ -435,13 +435,21 @@ export class FeedingService {
 		return savedRecord;
 	}
 
-	async findRecordsByPond(pondId: string, user?: User) {
+	async findRecordsByPond(
+		pondId: string,
+		user?: User,
+		options?: { limit?: number; offset?: number },
+	) {
 		await this.findPond(pondId);
 		if (user) await this.pondAccessService.ensureCanAccess(user, pondId);
+		const take = options?.limit ? Math.min(500, Math.max(1, options.limit)) : 200;
+		const skip = options?.offset ? Math.max(0, options.offset) : 0;
 		return this.recordRepository.find({
 			where: { pondId },
 			relations: { device: true, schedule: true },
 			order: { startedAt: 'DESC' },
+			take,
+			skip,
 		});
 	}
 

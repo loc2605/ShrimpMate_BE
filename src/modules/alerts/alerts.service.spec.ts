@@ -3,7 +3,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { Alert } from '../../database/entities/alert.entity';
 import { AiRecommendation } from '../../database/entities/ai-recommendation.entity';
 import { Pond } from '../../database/entities/pond.entity';
-import { AlertSeverity, AlertStatus } from '../../database/entities/enums';
+import { AlertSeverity, AlertStatus, UserRole } from '../../database/entities/enums';
 import { PondAccessService } from '../../common/guards/pond-access.service';
 import { EventsGateway } from '../events/events.gateway';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -17,6 +17,7 @@ describe('AlertsService', () => {
     save: jest.Mock;
     findOne: jest.Mock;
     find: jest.Mock;
+    createQueryBuilder: jest.Mock;
   };
   let alertCooldownService: {
     getAquacultureRecommendation: jest.Mock;
@@ -41,6 +42,7 @@ describe('AlertsService', () => {
         triggeredAt: new Date('2026-12-01T09:00:00Z'),
       })),
       find: jest.fn().mockResolvedValue([]),
+      createQueryBuilder: jest.fn(),
     };
     alertCooldownService = {
       getAquacultureRecommendation: jest.fn().mockReturnValue('Kiểm tra ao'),
@@ -205,6 +207,39 @@ describe('AlertsService', () => {
     );
     expect(eventsGateway.broadcastAlert).toHaveBeenCalledTimes(1);
     expect(notificationsService.notifyAlert).not.toHaveBeenCalled();
+  });
+
+  it('computes alerts summary in a single aggregated SQL query', async () => {
+    const qb = {
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      setParameters: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      getRawOne: jest.fn().mockResolvedValue({
+        total: '12',
+        open: '3',
+        acknowledged: '2',
+        resolved: '7',
+        critical: '4',
+        warning: '6',
+        monitoring: '2',
+      }),
+    };
+    alertRepository.createQueryBuilder.mockReturnValueOnce(qb);
+
+    const summary = await service.getAlertsSummary(
+      { id: 'admin-1', role: UserRole.ADMIN } as any,
+      'pond-1',
+    );
+
+    expect(qb.getRawOne).toHaveBeenCalledTimes(1);
+    expect(summary).toEqual({
+      total: 12,
+      open: 3,
+      acknowledged: 2,
+      resolved: 7,
+      bySeverity: { critical: 4, warning: 6, monitoring: 2 },
+    });
   });
 
   it('does nothing in autoResolveOpenAlerts when no OPEN alerts exist', async () => {

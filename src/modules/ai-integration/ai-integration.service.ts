@@ -95,10 +95,27 @@ export class AiIntegrationService {
     await this.ensurePondExists(pondId);
     await this.pondAccessService.ensureCanAccess(user, pondId);
 
-    // 1. Lấy vụ nuôi đang hoạt động (Active Crop Season)
-    const activeSeason = await this.cropSeasonRepository.findOne({
-      where: { pondId, status: CropSeasonStatus.ACTIVE },
-    });
+    // 1. Nạp song song các dữ liệu độc lập phục vụ trích xuất 7 đặc trưng AI
+    const [activeSeason, recentReadings, recentTanReadings, lastRecord] = await Promise.all([
+      this.cropSeasonRepository.findOne({
+        where: { pondId, status: CropSeasonStatus.ACTIVE },
+      }),
+      this.readingRepository.find({
+        where: { pondId },
+        order: { measuredAt: 'DESC' },
+        take: 10,
+      }),
+      // Delta_TAN được tính từ hai số đo TAN gần nhất, không dùng số đo NH3.
+      this.readingRepository.find({
+        where: { pondId, tanMgL: Not(IsNull()) },
+        order: { measuredAt: 'DESC' },
+        take: 2,
+      }),
+      this.recordRepository.findOne({
+        where: { pondId, status: FeedingStatus.COMPLETED },
+        order: { startedAt: 'DESC' },
+      }),
+    ]);
 
     // 2. Tính toán ngày tuổi (DOC) và trọng lượng bình quân mẫu (ABW)
     let doc = 35;
@@ -117,18 +134,6 @@ export class AiIntegrationService {
     // Áp dụng giá trị ghi đè thủ công (nếu người dùng truyền vào trong DTO)
     if (dto?.doc !== undefined) doc = dto.doc;
     if (dto?.avgWeightG !== undefined) avgWeightG = dto.avgWeightG;
-
-    // Delta_TAN được tính từ hai số đo TAN gần nhất, không dùng số đo NH3.
-    const recentReadings = await this.readingRepository.find({
-      where: { pondId },
-      order: { measuredAt: 'DESC' },
-      take: 10,
-    });
-    const recentTanReadings = await this.readingRepository.find({
-      where: { pondId, tanMgL: Not(IsNull()) },
-      order: { measuredAt: 'DESC' },
-      take: 2,
-    });
 
     let doMin = 5.2;
     if (recentReadings.length > 0) {
@@ -150,10 +155,6 @@ export class AiIntegrationService {
     if (dto?.deltaTan !== undefined) deltaTan = dto.deltaTan;
 
     // 4. Lấy lượng thức ăn tiêu thụ cữ liền trước
-    const lastRecord = await this.recordRepository.findOne({
-      where: { pondId, status: FeedingStatus.COMPLETED },
-      order: { startedAt: 'DESC' },
-    });
     let prevFeedKg = lastRecord?.actualAmountKg ? Number(lastRecord.actualAmountKg) : 6.5;
     if (dto?.prevFeedAmountKg !== undefined) prevFeedKg = dto.prevFeedAmountKg;
 
@@ -194,11 +195,9 @@ export class AiIntegrationService {
     let aiResponse: AiMicroserviceFeedResponse;
     const requestStartedAt = performance.now();
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
     try {
-      // Thiết lập timeout 6 giây qua AbortController
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 6000);
-
       const response = await fetch(`${aiEngineBaseUrl}/ai/predict-feed-demand`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -208,7 +207,6 @@ export class AiIntegrationService {
         }),
         signal: controller.signal,
       });
-      clearTimeout(timeoutId);
 
       if (!response.ok) {
         const errorText = await response.text();
@@ -225,6 +223,8 @@ export class AiIntegrationService {
         `[AI-ENGINE] [Pond: ${shortPondId}] Không thể kết nối AI Microservice (${aiEngineBaseUrl}): ${errorMsg}. Tự động kích hoạt chế độ Dự phòng (Heuristic Aquaculture Fallback).`,
       );
       aiResponse = this.calculateHeuristicFeedDemand(featurePayload);
+    } finally {
+      clearTimeout(timeoutId);
     }
 
     // 6. Kiểm duyệt bắt buộc qua Lớp Quy tắc An toàn (Safety Rule Engine)
@@ -284,15 +284,13 @@ export class AiIntegrationService {
     const aiEngineBaseUrl = this.configService.get<string>('ai.engineUrl') || 'http://localhost:8000';
     const startedAt = performance.now();
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 3000);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3000);
-
       const response = await fetch(`${aiEngineBaseUrl}/health`, {
         method: 'GET',
         signal: controller.signal,
       });
-      clearTimeout(timeoutId);
 
       const latencyMs = Number((performance.now() - startedAt).toFixed(1));
 
@@ -351,6 +349,8 @@ export class AiIntegrationService {
         message: 'AI Engine: Ngoại tuyến (Đang chạy chế độ Dự phòng Heuristic)',
         checkedAt: new Date().toISOString(),
       };
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 

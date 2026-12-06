@@ -77,25 +77,24 @@ export class NotificationsService {
     const farmName = pond.farm?.name || 'Trang trại';
     const pondName = `${pond.name} (${pond.code})`;
 
-    // Tìm danh sách người nhận (Chủ trang trại + Các Farmer phụ trách ao này)
+    // Tìm danh sách người nhận song song (Chủ trang trại + Các Farmer phụ trách ao/trại này)
     const recipientUsers = new Map<string, User>();
+    const [owner, assignments] = await Promise.all([
+      pond.farm?.ownerId
+        ? this.userRepository.findOne({ where: { id: pond.farm.ownerId } })
+        : Promise.resolve(null),
+      this.assignmentRepository.find({
+        where: [
+          { pondId: pond.id },
+          { farmId: pond.farmId, pondId: IsNull() },
+        ],
+        relations: { farmer: true },
+      }),
+    ]);
 
-    // Chủ trang trại (Manager)
-    if (pond.farm?.ownerId) {
-      const owner = await this.userRepository.findOne({ where: { id: pond.farm.ownerId } });
-      if (owner && owner.isActive) {
-        recipientUsers.set(owner.id, owner);
-      }
+    if (owner && owner.isActive) {
+      recipientUsers.set(owner.id, owner);
     }
-
-    // Farmer được phân công ao này hoặc toàn bộ trại
-    const assignments = await this.assignmentRepository.find({
-      where: [
-        { pondId: pond.id },
-        { farmId: pond.farmId, pondId: IsNull() },
-      ],
-      relations: { farmer: true },
-    });
 
     for (const a of assignments) {
       if (a.farmer && a.farmer.isActive) {
@@ -114,16 +113,23 @@ export class NotificationsService {
       `[ALERT NOTIFICATION] Gửi email (severity=${alert.severity}${isCritical ? ', kèm SMS' : ''}) tới ${recipients.length} người nhận cho ao ${pondName}: ${alert.message}`,
     );
 
-    // Gửi Email cho mọi mức độ cảnh báo; SMS chỉ gửi khi CRITICAL
+    // Gửi Email & SMS song song cho tất cả người nhận (không để 1 SMTP chậm/lỗi chặn các người nhận khác)
+    const deliveryTasks: Promise<void>[] = [];
     for (const recipient of recipients) {
       if (recipient.email) {
-        await this.sendAlertEmail(recipient.email, recipient.fullName, farmName, pondName, alert);
+        deliveryTasks.push(
+          this.sendAlertEmail(recipient.email, recipient.fullName, farmName, pondName, alert),
+        );
       }
 
       if (isCritical && recipient.phoneNumber) {
-        await this.sendEmergencySms(recipient.phoneNumber, recipient.fullName, pondName, alert);
+        deliveryTasks.push(
+          this.sendEmergencySms(recipient.phoneNumber, recipient.fullName, pondName, alert),
+        );
       }
     }
+
+    await Promise.allSettled(deliveryTasks);
   }
 
   /**

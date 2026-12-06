@@ -207,13 +207,17 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     }
 
     let device: Device | null = null;
+    const receivedAt = new Date();
     if (deviceUid) {
       device = await this.deviceRepository.findOne({ where: { deviceUid } });
       if (device) {
         const wasOffline = device.status === DeviceStatus.OFFLINE;
-        device.lastSeenAt = new Date();
+        device.lastSeenAt = receivedAt;
         device.status = DeviceStatus.ONLINE;
-        await this.deviceRepository.save(device);
+        await this.deviceRepository.update(device.id, {
+          lastSeenAt: receivedAt,
+          status: DeviceStatus.ONLINE,
+        });
 
         if (!pondId && device.pondId) {
           pondId = device.pondId;
@@ -233,7 +237,6 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     }
 
     const isBuffered = Boolean(data.isBuffered);
-    const receivedAt = new Date();
     const normalizedTimestamp = normalizeMqttTelemetryTimestamp(
       data.measuredAt,
       data.rawData,
@@ -263,7 +266,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
         rawData: normalizedTimestamp.rawData,
       },
       undefined,
-      { deviceUid },
+      { deviceUid, skipDeviceHeartbeat: Boolean(device) },
     );
 
     const rawData = data.rawData ?? {};

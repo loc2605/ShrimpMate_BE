@@ -78,7 +78,7 @@ describe('normalizeMqttTelemetryTimestamp', () => {
 
 describe('MqttService heartbeat offline LWT handling', () => {
   let service: MqttService;
-  let deviceRepository: { findOne: jest.Mock; save: jest.Mock };
+  let deviceRepository: { findOne: jest.Mock; save: jest.Mock; update: jest.Mock };
   let eventsGateway: { broadcastDeviceStatus: jest.Mock; broadcastTelemetry: jest.Mock };
   let telemetryService: { recordTelemetry: jest.Mock };
   let alertsService: { createAlert: jest.Mock; autoResolveOpenAlerts: jest.Mock };
@@ -87,6 +87,7 @@ describe('MqttService heartbeat offline LWT handling', () => {
     deviceRepository = {
       findOne: jest.fn(),
       save: jest.fn(async (dev) => dev),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
     };
     eventsGateway = {
       broadcastDeviceStatus: jest.fn(),
@@ -211,11 +212,16 @@ describe('MqttService heartbeat offline LWT handling', () => {
       dissolvedOxygenMgL: 5.5,
     });
 
+    expect(deviceRepository.update).toHaveBeenCalledWith(
+      'dev-1',
+      expect.objectContaining({ status: DeviceStatus.ONLINE }),
+    );
+    expect(deviceRepository.save).not.toHaveBeenCalled();
     expect(telemetryService.recordTelemetry).toHaveBeenCalledWith(
       'pond-1',
       expect.objectContaining({ deviceId: 'dev-1', temperatureC: 29.5 }),
       undefined,
-      { deviceUid: 'ESP32-01' },
+      { deviceUid: 'ESP32-01', skipDeviceHeartbeat: true },
     );
     expect(eventsGateway.broadcastTelemetry).not.toHaveBeenCalled();
   });

@@ -7,18 +7,22 @@ import { FeedingWorkerService } from './feeding-worker.service';
 
 const FEEDING_QUEUE_NAME = 'feeding-queue';
 const DISPATCH_SCHEDULED_FEEDING = 'DISPATCH_SCHEDULED_FEEDING';
+const EXECUTED_JOB_TTL_MS = 48 * 60 * 60 * 1000;
+const EXECUTED_JOB_MAX_ENTRIES = 5000;
 
 @Injectable()
 export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(FeedingQueueService.name);
 
   private redisClient: Redis | null = null;
+  private workerRedisClient: Redis | null = null;
   private feedingQueue: Queue | null = null;
   private feedingWorker: Worker | null = null;
   private isRedisAvailable = false;
 
-  // Bộ nhớ đệm chống chạy trùng lặp (In-Memory Idempotency Map) khi không dùng Redis
-  private readonly executedJobIds = new Set<string>();
+  // Bộ nhớ đệm chống chạy trùng lặp có TTL (tự dọn các job ngày cũ tránh rò rỉ RAM)
+  private readonly executedJobIds = new Map<string, number>();
+  private readonly pendingRetryTimers = new Set<ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly configService: ConfigService,
@@ -30,14 +34,26 @@ export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy() {
+    for (const timer of this.pendingRetryTimers) {
+      clearTimeout(timer);
+    }
+    this.pendingRetryTimers.clear();
+
     if (this.feedingWorker) {
       await this.feedingWorker.close();
+      this.feedingWorker = null;
     }
     if (this.feedingQueue) {
       await this.feedingQueue.close();
+      this.feedingQueue = null;
+    }
+    if (this.workerRedisClient) {
+      this.workerRedisClient.disconnect();
+      this.workerRedisClient = null;
     }
     if (this.redisClient) {
       this.redisClient.disconnect();
+      this.redisClient = null;
     }
   }
 
@@ -58,6 +74,16 @@ export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
         connectTimeout: 3000,
       });
 
+      this.redisClient.on('error', (err) => {
+        if (this.isRedisAvailable) {
+          this.logger.warn(`[BullMQ] Mất kết nối Redis Queue: ${err.message}`);
+        }
+        this.isRedisAvailable = false;
+      });
+      this.redisClient.on('ready', () => {
+        this.isRedisAvailable = true;
+      });
+
       await this.redisClient.connect();
       this.isRedisAvailable = true;
       this.logger.log(`[BullMQ] Kết nối Redis thành công tại ${host}:${port}. Đang khởi tạo hàng đợi '${FEEDING_QUEUE_NAME}'...`);
@@ -76,7 +102,19 @@ export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
         },
       });
 
-      // 2. Tạo Worker xử lý Job
+      // 2. Tạo kết nối Redis riêng cho Worker (có quản lý vòng đời & bắt lỗi để tránh leak/crash)
+      this.workerRedisClient = new Redis({
+        host,
+        port,
+        maxRetriesPerRequest: null,
+        enableOfflineQueue: false,
+        lazyConnect: false,
+      });
+      this.workerRedisClient.on('error', (err) => {
+        this.logger.warn(`[BullMQ] Lỗi kết nối Redis Worker: ${err.message}`);
+      });
+
+      // 3. Tạo Worker xử lý Job
       this.feedingWorker = new Worker(
         FEEDING_QUEUE_NAME,
         async (job: Job<FeedingJobData>) => {
@@ -86,13 +124,7 @@ export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
           );
         },
         {
-          connection: new Redis({
-            host,
-            port,
-            maxRetriesPerRequest: null,
-            enableOfflineQueue: false,
-            lazyConnect: false,
-          }),
+          connection: this.workerRedisClient,
           concurrency: 5,
         },
       );
@@ -112,6 +144,10 @@ export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(
         `[BullMQ] Không thể kết nối Redis (${host}:${port}): ${err.message}. Tự động kích hoạt cơ chế In-Memory Idempotent Job Dispatcher (chống crash).`,
       );
+      if (this.workerRedisClient) {
+        this.workerRedisClient.disconnect();
+        this.workerRedisClient = null;
+      }
       if (this.redisClient) {
         this.redisClient.disconnect();
         this.redisClient = null;
@@ -133,9 +169,12 @@ export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
   async enqueueFeedingJob(jobData: FeedingJobData): Promise<boolean> {
     const { pondId, scheduleId, dateKey, scheduledTime } = jobData;
     const jobId = this.generateJobId(pondId, scheduleId, dateKey, scheduledTime);
+    const now = Date.now();
+    this.pruneExpiredExecutedJobs(now);
 
     // 1. Kiểm tra tính Idempotency: Không bao giờ thực thi lặp 2 lần cho cùng một cữ ăn
-    if (this.executedJobIds.has(jobId)) {
+    const existingExpiry = this.executedJobIds.get(jobId);
+    if (existingExpiry && existingExpiry > now) {
       this.logger.debug(`[FeedingQueue] Bỏ qua Job [${jobId}] vì đã được kích hoạt hôm nay (Idempotent).`);
       return false;
     }
@@ -158,7 +197,7 @@ export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
           },
         });
 
-        this.executedJobIds.add(jobId);
+        this.rememberExecutedJob(jobId, now);
         this.logger.log(`[BullMQ] Đã đẩy Job [${jobId}] vào hàng đợi feeding-queue thành công.`);
         return true;
       } catch (err: any) {
@@ -167,9 +206,27 @@ export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
     }
 
     // NẾU KHÔNG CÓ REDIS (HOẶC GẶP SỰ CỐ): DÙNG IN-MEMORY IDEMPOTENT RUNNER CÓ RETRY POLICY
-    this.executedJobIds.add(jobId);
+    this.rememberExecutedJob(jobId, now);
     this.executeInMemoryWithRetry(jobData, jobId);
     return true;
+  }
+
+  private rememberExecutedJob(jobId: string, now: number) {
+    this.executedJobIds.set(jobId, now + EXECUTED_JOB_TTL_MS);
+    if (this.executedJobIds.size > EXECUTED_JOB_MAX_ENTRIES) {
+      const oldestKey = this.executedJobIds.keys().next().value;
+      if (oldestKey) {
+        this.executedJobIds.delete(oldestKey);
+      }
+    }
+  }
+
+  private pruneExpiredExecutedJobs(now: number) {
+    for (const [id, expiresAt] of this.executedJobIds.entries()) {
+      if (expiresAt <= now) {
+        this.executedJobIds.delete(id);
+      }
+    }
   }
 
   /**
@@ -186,7 +243,11 @@ export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
           this.logger.warn(
             `[FeedingQueue-InMemory] Thử lại Job [${jobId}] lần ${attempt + 1}/${maxAttempts} sau ${delayMs / 1000}s...`,
           );
-          setTimeout(() => executeAttempt(attempt + 1), delayMs);
+          const timer = setTimeout(() => {
+            this.pendingRetryTimers.delete(timer);
+            void executeAttempt(attempt + 1);
+          }, delayMs);
+          this.pendingRetryTimers.add(timer);
         } else {
           await this.workerService.handleJobFailure(jobData, err);
         }
@@ -194,7 +255,7 @@ export class FeedingQueueService implements OnModuleInit, OnModuleDestroy {
     };
 
     // Bắt đầu thực thi lần 1
-    executeAttempt(1);
+    void executeAttempt(1);
   }
 }
 

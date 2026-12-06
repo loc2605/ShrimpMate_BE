@@ -13,8 +13,9 @@ export class AlertCooldownService implements OnModuleInit, OnModuleDestroy {
   private redisClient: Redis | null = null;
   private isRedisConnected = false;
 
-  // In-Memory Fallback khi Redis không khả dụng
+  // In-Memory Fallback khi Redis không khả dụng (tự dọn các khóa hết hạn để tránh tăng RAM theo thời gian)
   private readonly inMemoryCooldowns = new Map<string, number>();
+  private lastPrunedAt = 0;
 
   constructor(private readonly configService: ConfigService) {}
 
@@ -87,6 +88,7 @@ export class AlertCooldownService implements OnModuleInit, OnModuleDestroy {
 
     // In-memory fallback
     const now = Date.now();
+    this.pruneExpiredInMemoryCooldowns(now);
     const expiresAt = this.inMemoryCooldowns.get(key);
     if (expiresAt && expiresAt > now) {
       return false; // Đang trong cooldown -> Throttled
@@ -94,6 +96,20 @@ export class AlertCooldownService implements OnModuleInit, OnModuleDestroy {
 
     this.inMemoryCooldowns.set(key, now + ttlSeconds * 1000);
     return true;
+  }
+
+  private pruneExpiredInMemoryCooldowns(now: number): void {
+    const PRUNE_INTERVAL_MS = 5 * 60 * 1000;
+    if (now - this.lastPrunedAt < PRUNE_INTERVAL_MS && this.inMemoryCooldowns.size <= 500) {
+      return;
+    }
+
+    this.lastPrunedAt = now;
+    for (const [k, exp] of this.inMemoryCooldowns.entries()) {
+      if (exp <= now) {
+        this.inMemoryCooldowns.delete(k);
+      }
+    }
   }
 
   /**

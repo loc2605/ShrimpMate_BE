@@ -94,4 +94,18 @@ describe('FeedingService', () => {
       } as any),
     ).rejects.toThrow(ConflictException);
   });
+
+  it('bounds findRecordsByPond with default take=200 and clamps max limit to 500', async () => {
+    recordRepository.find.mockResolvedValue([]);
+
+    await service.findRecordsByPond('pond-1');
+    expect(recordRepository.find).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: { pondId: 'pond-1' }, take: 200, skip: 0 }),
+    );
+
+    await service.findRecordsByPond('pond-1', undefined, { limit: 9999, offset: 25 });
+    expect(recordRepository.find).toHaveBeenLastCalledWith(
+      expect.objectContaining({ where: { pondId: 'pond-1' }, take: 500, skip: 25 }),
+    );
+  });
 });

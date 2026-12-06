@@ -168,30 +168,47 @@ export class AlertsService {
       allowedPondIds = [pondId];
     }
 
-    const qb = this.alertRepository.createQueryBuilder('alert');
+    const qb = this.alertRepository
+      .createQueryBuilder('alert')
+      .select('COUNT(*)::int', 'total')
+      .addSelect('COUNT(*) FILTER (WHERE alert.status = :openStatus)::int', 'open')
+      .addSelect('COUNT(*) FILTER (WHERE alert.status = :ackStatus)::int', 'acknowledged')
+      .addSelect('COUNT(*) FILTER (WHERE alert.status = :resolvedStatus)::int', 'resolved')
+      .addSelect('COUNT(*) FILTER (WHERE alert.severity = :criticalSeverity)::int', 'critical')
+      .addSelect('COUNT(*) FILTER (WHERE alert.severity = :warningSeverity)::int', 'warning')
+      .addSelect('COUNT(*) FILTER (WHERE alert.severity = :monitoringSeverity)::int', 'monitoring')
+      .setParameters({
+        openStatus: AlertStatus.OPEN,
+        ackStatus: AlertStatus.ACKNOWLEDGED,
+        resolvedStatus: AlertStatus.RESOLVED,
+        criticalSeverity: AlertSeverity.CRITICAL,
+        warningSeverity: AlertSeverity.WARNING,
+        monitoringSeverity: AlertSeverity.MONITORING,
+      });
+
     if (allowedPondIds && allowedPondIds.length > 0) {
       qb.where('alert.pond_id IN (:...allowedPondIds)', { allowedPondIds });
     }
 
-    const [total, open, acknowledged, resolved, critical, warning, monitoring] = await Promise.all([
-      qb.clone().getCount(),
-      qb.clone().andWhere('alert.status = :st', { st: AlertStatus.OPEN }).getCount(),
-      qb.clone().andWhere('alert.status = :st', { st: AlertStatus.ACKNOWLEDGED }).getCount(),
-      qb.clone().andWhere('alert.status = :st', { st: AlertStatus.RESOLVED }).getCount(),
-      qb.clone().andWhere('alert.severity = :sv', { sv: AlertSeverity.CRITICAL }).getCount(),
-      qb.clone().andWhere('alert.severity = :sv', { sv: AlertSeverity.WARNING }).getCount(),
-      qb.clone().andWhere('alert.severity = :sv', { sv: AlertSeverity.MONITORING }).getCount(),
-    ]);
+    const raw = await qb.getRawOne<{
+      total?: string | number | null;
+      open?: string | number | null;
+      acknowledged?: string | number | null;
+      resolved?: string | number | null;
+      critical?: string | number | null;
+      warning?: string | number | null;
+      monitoring?: string | number | null;
+    }>();
 
     return {
-      total,
-      open,
-      acknowledged,
-      resolved,
+      total: Number(raw?.total ?? 0),
+      open: Number(raw?.open ?? 0),
+      acknowledged: Number(raw?.acknowledged ?? 0),
+      resolved: Number(raw?.resolved ?? 0),
       bySeverity: {
-        critical,
-        warning,
-        monitoring,
+        critical: Number(raw?.critical ?? 0),
+        warning: Number(raw?.warning ?? 0),
+        monitoring: Number(raw?.monitoring ?? 0),
       },
     };
   }
