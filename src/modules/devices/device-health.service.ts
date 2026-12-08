@@ -7,6 +7,7 @@ import { Device } from '../../database/entities/device.entity';
 import { AlertSeverity, DeviceStatus } from '../../database/entities/enums';
 import { EventsGateway } from '../events/events.gateway';
 import { AlertsService } from '../alerts/alerts.service';
+import { resolveDeviceStaleTimeoutSeconds } from '../../common/utils/device-timeout.util';
 
 @Injectable()
 export class DeviceHealthService {
@@ -21,20 +22,7 @@ export class DeviceHealthService {
   ) {}
 
   private resolveStaleTimeoutSeconds(): number {
-    const configuredSeconds = process.env.DEVICE_STALE_TIMEOUT_SECONDS
-      ? Number.parseInt(process.env.DEVICE_STALE_TIMEOUT_SECONDS, 10)
-      : this.configService?.get<number | undefined>('device.staleTimeoutSeconds');
-    if (configuredSeconds && Number.isFinite(configuredSeconds) && configuredSeconds > 0) {
-      return configuredSeconds;
-    }
-
-    const envMinutes = process.env.DEVICE_STALE_TIMEOUT_MINUTES;
-    if (envMinutes) {
-      const parsedMin = Number.parseInt(envMinutes, 10);
-      if (Number.isFinite(parsedMin) && parsedMin > 0) return parsedMin * 60;
-    }
-
-    return (this.configService?.get<number>('device.staleTimeoutMinutes', 15) ?? 15) * 60;
+    return resolveDeviceStaleTimeoutSeconds(this.configService);
   }
 
   /**

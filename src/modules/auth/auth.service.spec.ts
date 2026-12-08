@@ -1,3 +1,4 @@
+import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
@@ -146,13 +147,14 @@ describe('AuthService', () => {
   });
 
   describe('changePassword', () => {
-    it('should reset mustChangePassword to false upon changing password', async () => {
+    it('should reset mustChangePassword, clear refreshTokenHash, and increment tokenVersion upon changing password', async () => {
       const currentHash = await bcrypt.hash('Old@123456', 10);
       const mockUser: Partial<User> = {
         id: 'user-uuid-3',
         passwordHash: currentHash,
         mustChangePassword: true,
         refreshTokenHash: 'old_refresh_token_hash',
+        tokenVersion: 2,
       };
       userRepository.findOne.mockResolvedValue(mockUser);
 
@@ -163,8 +165,84 @@ describe('AuthService', () => {
 
       expect(mockUser.mustChangePassword).toBe(false);
       expect(mockUser.refreshTokenHash).toBeNull();
+      expect(mockUser.tokenVersion).toBe(3);
       expect(userRepository.save).toHaveBeenCalledWith(mockUser);
       expect(result).toEqual({ message: 'Đổi mật khẩu thành công, vui lòng đăng nhập lại' });
+    });
+  });
+
+  describe('resetPassword', () => {
+    it('should increment tokenVersion and clear refreshTokenHash upon resetting password', async () => {
+      const otpHash = await bcrypt.hash('123456', 10);
+      const mockUser: Partial<User> = {
+        id: 'user-uuid-4',
+        email: 'user4@test.local',
+        isActive: true,
+        mustChangePassword: true,
+        refreshTokenHash: 'old_refresh_hash',
+        tokenVersion: 1,
+      };
+      userRepository.findOne.mockResolvedValue(mockUser);
+      passwordResetOtpRepository.findOne.mockResolvedValue({
+        id: 'otp-1',
+        userId: 'user-uuid-4',
+        otpHash,
+        attemptCount: 0,
+        usedAt: null,
+      });
+
+      const result = await service.resetPassword({
+        identifier: 'user4@test.local',
+        otp: '123456',
+        newPassword: 'New@123456',
+      });
+
+      expect(mockUser.tokenVersion).toBe(2);
+      expect(mockUser.refreshTokenHash).toBeNull();
+      expect(mockUser.mustChangePassword).toBe(false);
+      expect(result).toEqual({ message: 'Đặt lại mật khẩu thành công, vui lòng đăng nhập lại' });
+    });
+  });
+
+  describe('refreshToken', () => {
+    it('should reject refreshToken when account is admin-locked', async () => {
+      const refreshHash = await bcrypt.hash('valid_refresh_token', 10);
+      jwtService.verifyAsync.mockResolvedValue({
+        sub: 'user-uuid-5',
+        type: 'refresh',
+        tokenVersion: 1,
+      });
+      userRepository.findOne.mockResolvedValue({
+        id: 'user-uuid-5',
+        isActive: true,
+        isAdminLocked: true,
+        tokenVersion: 1,
+        refreshTokenHash: refreshHash,
+      });
+
+      await expect(service.refreshToken('valid_refresh_token')).rejects.toThrow(
+        ForbiddenException,
+      );
+    });
+
+    it('should reject refreshToken when tokenVersion is stale', async () => {
+      const refreshHash = await bcrypt.hash('stale_refresh_token', 10);
+      jwtService.verifyAsync.mockResolvedValue({
+        sub: 'user-uuid-6',
+        type: 'refresh',
+        tokenVersion: 1,
+      });
+      userRepository.findOne.mockResolvedValue({
+        id: 'user-uuid-6',
+        isActive: true,
+        isAdminLocked: false,
+        tokenVersion: 2,
+        refreshTokenHash: refreshHash,
+      });
+
+      await expect(service.refreshToken('stale_refresh_token')).rejects.toThrow(
+        UnauthorizedException,
+      );
     });
   });
 });

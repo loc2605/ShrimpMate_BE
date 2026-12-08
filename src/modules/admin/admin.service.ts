@@ -18,6 +18,7 @@ import {
   PondStatus,
   UserRole,
 } from '../../database/entities/enums';
+import { resolveDeviceStaleTimeoutSeconds } from '../../common/utils/device-timeout.util';
 import { getDispensedAmountKg } from '../feeding/feeding-metrics.util';
 
 @Injectable()
@@ -41,68 +42,92 @@ export class AdminService {
   ) {}
 
   private resolveStaleTimeoutSeconds(): number {
-    const envSeconds = process.env.DEVICE_STALE_TIMEOUT_SECONDS;
-    if (envSeconds) {
-      const parsed = Number.parseInt(envSeconds, 10);
-      if (Number.isFinite(parsed) && parsed > 0) return parsed;
-    }
-
-    const envMinutes = process.env.DEVICE_STALE_TIMEOUT_MINUTES;
-    if (envMinutes) {
-      const parsedMin = Number.parseInt(envMinutes, 10);
-      if (Number.isFinite(parsedMin) && parsedMin > 0) return parsedMin * 60;
-    }
-
-    return this.configService?.get<number>('device.staleTimeoutSeconds', 30) ?? 30;
+    return resolveDeviceStaleTimeoutSeconds(this.configService);
   }
 
   async getOverview() {
-    // 1. Thống kê User
-    const [totalUsers, activeUsers, lockedUsers, farmerUsers, adminUsers] = await Promise.all([
-      this.userRepository.count(),
-      this.userRepository.count({ where: { isActive: true } }),
-      this.userRepository.count({ where: { isActive: false } }),
-      this.userRepository.count({ where: { role: UserRole.FARMER } }),
-      this.userRepository.count({ where: { role: UserRole.ADMIN } }),
-    ]);
-
-    // 2. Thống kê Farm
-    const [totalFarms, activeFarms] = await Promise.all([
-      this.farmRepository.count(),
-      this.farmRepository.count({ where: { status: FarmStatus.ACTIVE } }),
-    ]);
-
-    // 3. Thống kê Pond
-    const [totalPonds, activePonds, maintenancePonds] = await Promise.all([
-      this.pondRepository.count(),
-      this.pondRepository.count({ where: { status: PondStatus.ACTIVE } }),
-      this.pondRepository.count({ where: { status: PondStatus.MAINTENANCE } }),
-    ]);
-
-    // 4. Thống kê Device
-    const totalDevices = await this.deviceRepository.count();
     const staleThreshold = new Date(Date.now() - this.resolveStaleTimeoutSeconds() * 1000);
-    const onlineDevices = await this.deviceRepository
-      .createQueryBuilder('device')
-      .where('device.status = :onlineStatus OR device.last_seen_at >= :threshold', {
-        onlineStatus: DeviceStatus.ONLINE,
-        threshold: staleThreshold,
-      })
-      .getCount();
-    const offlineDevices = Math.max(0, totalDevices - onlineDevices);
-    const onlineRatePercent = totalDevices > 0 ? Number(((onlineDevices / totalDevices) * 100).toFixed(1)) : 0;
 
-    // 5. Thống kê Alert
-    const [totalAlerts, openAlerts, acknowledgedAlerts, resolvedAlerts, criticalAlerts, warningAlerts, monitoringAlerts] =
-      await Promise.all([
-        this.alertRepository.count(),
-        this.alertRepository.count({ where: { status: AlertStatus.OPEN } }),
-        this.alertRepository.count({ where: { status: AlertStatus.ACKNOWLEDGED } }),
-        this.alertRepository.count({ where: { status: AlertStatus.RESOLVED } }),
-        this.alertRepository.count({ where: { severity: AlertSeverity.CRITICAL } }),
-        this.alertRepository.count({ where: { severity: AlertSeverity.WARNING } }),
-        this.alertRepository.count({ where: { severity: AlertSeverity.MONITORING } }),
-      ]);
+    const [userRaw, farmRaw, pondRaw, deviceRaw, alertRaw] = await Promise.all([
+      this.userRepository
+        .createQueryBuilder('u')
+        .select('COUNT(*)::int', 'total')
+        .addSelect('COUNT(*) FILTER (WHERE u.is_active = true)::int', 'active')
+        .addSelect('COUNT(*) FILTER (WHERE u.is_active = false)::int', 'locked')
+        .addSelect('COUNT(*) FILTER (WHERE u.role = :farmerRole)::int', 'farmers')
+        .addSelect('COUNT(*) FILTER (WHERE u.role = :adminRole)::int', 'admins')
+        .setParameters({ farmerRole: UserRole.FARMER, adminRole: UserRole.ADMIN })
+        .getRawOne<Record<string, string | number | null>>(),
+
+      this.farmRepository
+        .createQueryBuilder('f')
+        .select('COUNT(*)::int', 'total')
+        .addSelect('COUNT(*) FILTER (WHERE f.status = :activeStatus)::int', 'active')
+        .setParameters({ activeStatus: FarmStatus.ACTIVE })
+        .getRawOne<Record<string, string | number | null>>(),
+
+      this.pondRepository
+        .createQueryBuilder('p')
+        .select('COUNT(*)::int', 'total')
+        .addSelect('COUNT(*) FILTER (WHERE p.status = :activeStatus)::int', 'active')
+        .addSelect('COUNT(*) FILTER (WHERE p.status = :maintenanceStatus)::int', 'maintenance')
+        .setParameters({
+          activeStatus: PondStatus.ACTIVE,
+          maintenanceStatus: PondStatus.MAINTENANCE,
+        })
+        .getRawOne<Record<string, string | number | null>>(),
+
+      this.deviceRepository
+        .createQueryBuilder('d')
+        .select('COUNT(*)::int', 'total')
+        .addSelect(
+          'COUNT(*) FILTER (WHERE d.status = :onlineStatus OR d.last_seen_at >= :threshold)::int',
+          'online',
+        )
+        .setParameters({
+          onlineStatus: DeviceStatus.ONLINE,
+          threshold: staleThreshold,
+        })
+        .getRawOne<Record<string, string | number | null>>(),
+
+      this.alertRepository
+        .createQueryBuilder('a')
+        .select('COUNT(*)::int', 'total')
+        .addSelect('COUNT(*) FILTER (WHERE a.status = :openStatus)::int', 'open')
+        .addSelect('COUNT(*) FILTER (WHERE a.status = :ackStatus)::int', 'acknowledged')
+        .addSelect('COUNT(*) FILTER (WHERE a.status = :resolvedStatus)::int', 'resolved')
+        .addSelect('COUNT(*) FILTER (WHERE a.severity = :criticalSeverity)::int', 'critical')
+        .addSelect('COUNT(*) FILTER (WHERE a.severity = :warningSeverity)::int', 'warning')
+        .addSelect('COUNT(*) FILTER (WHERE a.severity = :monitoringSeverity)::int', 'monitoring')
+        .setParameters({
+          openStatus: AlertStatus.OPEN,
+          ackStatus: AlertStatus.ACKNOWLEDGED,
+          resolvedStatus: AlertStatus.RESOLVED,
+          criticalSeverity: AlertSeverity.CRITICAL,
+          warningSeverity: AlertSeverity.WARNING,
+          monitoringSeverity: AlertSeverity.MONITORING,
+        })
+        .getRawOne<Record<string, string | number | null>>(),
+    ]);
+
+    const totalUsers = Number(userRaw?.total ?? 0);
+    const activeUsers = Number(userRaw?.active ?? 0);
+    const lockedUsers = Number(userRaw?.locked ?? 0);
+    const farmerUsers = Number(userRaw?.farmers ?? 0);
+    const adminUsers = Number(userRaw?.admins ?? 0);
+
+    const totalFarms = Number(farmRaw?.total ?? 0);
+    const activeFarms = Number(farmRaw?.active ?? 0);
+
+    const totalPonds = Number(pondRaw?.total ?? 0);
+    const activePonds = Number(pondRaw?.active ?? 0);
+    const maintenancePonds = Number(pondRaw?.maintenance ?? 0);
+
+    const totalDevices = Number(deviceRaw?.total ?? 0);
+    const onlineDevices = Number(deviceRaw?.online ?? 0);
+    const offlineDevices = Math.max(0, totalDevices - onlineDevices);
+    const onlineRatePercent =
+      totalDevices > 0 ? Number(((onlineDevices / totalDevices) * 100).toFixed(1)) : 0;
 
     return {
       serverTime: new Date().toISOString(),
@@ -131,40 +156,42 @@ export class AdminService {
         onlineRatePercent,
       },
       alerts: {
-        total: totalAlerts,
-        open: openAlerts,
-        acknowledged: acknowledgedAlerts,
-        resolved: resolvedAlerts,
+        total: Number(alertRaw?.total ?? 0),
+        open: Number(alertRaw?.open ?? 0),
+        acknowledged: Number(alertRaw?.acknowledged ?? 0),
+        resolved: Number(alertRaw?.resolved ?? 0),
         bySeverity: {
-          critical: criticalAlerts,
-          warning: warningAlerts,
-          monitoring: monitoringAlerts,
+          critical: Number(alertRaw?.critical ?? 0),
+          warning: Number(alertRaw?.warning ?? 0),
+          monitoring: Number(alertRaw?.monitoring ?? 0),
         },
       },
     };
   }
 
   async getOperationalReport() {
-    const overview = await this.getOverview();
-
-    // Top 10 cảnh báo gần nhất
-    const recentAlerts = await this.alertRepository.find({
-      order: { triggeredAt: 'DESC' },
-      take: 10,
-      relations: { pond: true, device: true },
-    });
-
-    // Danh sách thiết bị offline
     const staleThreshold = new Date(Date.now() - this.resolveStaleTimeoutSeconds() * 1000);
-    const offlineDevicesList = await this.deviceRepository
-      .createQueryBuilder('device')
-      .where('device.status != :onlineStatus AND (device.last_seen_at IS NULL OR device.last_seen_at < :threshold)', {
-        onlineStatus: DeviceStatus.ONLINE,
-        threshold: staleThreshold,
-      })
-      .orderBy('device.last_seen_at', 'ASC')
-      .take(20)
-      .getMany();
+
+    const [overview, recentAlerts, offlineDevicesList] = await Promise.all([
+      this.getOverview(),
+      this.alertRepository.find({
+        order: { triggeredAt: 'DESC' },
+        take: 10,
+        relations: { pond: true, device: true },
+      }),
+      this.deviceRepository
+        .createQueryBuilder('device')
+        .where(
+          'device.status != :onlineStatus AND (device.last_seen_at IS NULL OR device.last_seen_at < :threshold)',
+          {
+            onlineStatus: DeviceStatus.ONLINE,
+            threshold: staleThreshold,
+          },
+        )
+        .orderBy('device.last_seen_at', 'ASC')
+        .take(20)
+        .getMany(),
+    ]);
 
     return {
       generatedAt: new Date().toISOString(),
@@ -200,19 +227,53 @@ export class AdminService {
       order: { createdAt: 'DESC' },
     });
 
+    const recordsByPond = new Map<string, FeedingRecord[]>();
+    if (seasons.length > 0) {
+      const pondIds = Array.from(new Set(seasons.map((s) => s.pondId)));
+      const minStockingTimeMs = Math.min(
+        ...seasons.map((s) => new Date(`${s.stockingDate}T00:00:00Z`).getTime()),
+      );
+      const minStockingDate = new Date(minStockingTimeMs);
+
+      const allRecords = await this.feedingRecordRepository
+        .createQueryBuilder('record')
+        .select([
+          'record.id',
+          'record.pondId',
+          'record.status',
+          'record.safetyDecision',
+          'record.requestedAmountKg',
+          'record.actualAmountKg',
+          'record.startedAt',
+        ])
+        .where('record.pond_id IN (:...pondIds)', { pondIds })
+        .andWhere('record.started_at >= :minStockingDate', { minStockingDate })
+        .getMany();
+
+      for (const record of allRecords) {
+        const list = recordsByPond.get(record.pondId);
+        if (list) {
+          list.push(record);
+        } else {
+          recordsByPond.set(record.pondId, [record]);
+        }
+      }
+    }
+
     const seasonFcrList = [];
     let totalFeedSystemKg = 0;
     let totalBiomassGainSystemKg = 0;
 
     for (const season of seasons) {
       const stockingDateTime = new Date(`${season.stockingDate}T00:00:00Z`);
-      const records = await this.feedingRecordRepository
-        .createQueryBuilder('record')
-        .where('record.pond_id = :pondId', { pondId: season.pondId })
-        .andWhere('record.started_at >= :stockingDate', { stockingDate: stockingDateTime })
-        .getMany();
-
-      const totalFeedKg = records.reduce((sum, r) => sum + getDispensedAmountKg(r), 0);
+      const stockingTimeMs = stockingDateTime.getTime();
+      const pondRecords = recordsByPond.get(season.pondId) ?? [];
+      const totalFeedKg = pondRecords.reduce((sum, r) => {
+        if (new Date(r.startedAt).getTime() < stockingTimeMs) {
+          return sum;
+        }
+        return sum + getDispensedAmountKg(r);
+      }, 0);
 
       const stockingDate = new Date(season.stockingDate);
       const now = new Date();

@@ -99,6 +99,8 @@ export class AuthService {
       if (failedStatus.isLocked) {
         if (failedStatus.lockType === 'ADMIN' && user) {
           user.isAdminLocked = true;
+          user.tokenVersion = (user.tokenVersion || 0) + 1;
+          user.refreshTokenHash = null;
           await this.userRepository.save(user);
         }
         throw new ForbiddenException(failedStatus.message);
@@ -112,9 +114,13 @@ export class AuthService {
   }
 
   async refreshToken(refreshToken: string) {
-    let payload: { sub: string; type?: string };
+    let payload: { sub: string; type?: string; tokenVersion?: number };
     try {
-      payload = await this.jwtService.verifyAsync<{ sub: string; type?: string }>(refreshToken, {
+      payload = await this.jwtService.verifyAsync<{
+        sub: string;
+        type?: string;
+        tokenVersion?: number;
+      }>(refreshToken, {
         secret: this.configService.getOrThrow<string>('auth.refreshTokenSecret'),
       });
     } catch {
@@ -126,8 +132,27 @@ export class AuthService {
     }
 
     const user = await this.userRepository.findOne({ where: { id: payload.sub } });
-    if (!user || !user.isActive || !user.refreshTokenHash || !(await bcrypt.compare(refreshToken, user.refreshTokenHash))) {
+    if (
+      !user ||
+      !user.isActive ||
+      !user.refreshTokenHash ||
+      !(await bcrypt.compare(refreshToken, user.refreshTokenHash))
+    ) {
       throw new UnauthorizedException('Refresh token không hợp lệ');
+    }
+
+    if (user.isAdminLocked) {
+      throw new ForbiddenException(
+        'Tài khoản đang trong trạng thái ACCOUNT_PENDING_ADMIN_UNLOCK do nhập sai quá nhiều lần. Vui lòng liên hệ Admin để mở khóa.',
+      );
+    }
+
+    if (
+      payload.tokenVersion !== undefined &&
+      user.tokenVersion !== undefined &&
+      payload.tokenVersion < user.tokenVersion
+    ) {
+      throw new UnauthorizedException('Phiên làm việc đã hết hiệu lực, vui lòng đăng nhập lại');
     }
 
     return this.createAuthResponse(user);
@@ -218,6 +243,7 @@ export class AuthService {
     user.passwordHash = await bcrypt.hash(dto.newPassword, 12);
     user.refreshTokenHash = null;
     user.mustChangePassword = false;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await this.userRepository.save(user);
 
     otpRecord.usedAt = new Date();
@@ -238,6 +264,7 @@ export class AuthService {
     user.passwordHash = await bcrypt.hash(dto.newPassword, 12);
     user.refreshTokenHash = null;
     user.mustChangePassword = false;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await this.userRepository.save(user);
     return { message: 'Đổi mật khẩu thành công, vui lòng đăng nhập lại' };
   }
@@ -318,7 +345,7 @@ export class AuthService {
     };
     const accessToken = await this.jwtService.signAsync(payload);
     const refreshToken = await this.jwtService.signAsync(
-      { sub: user.id, type: 'refresh' },
+      { sub: user.id, type: 'refresh', tokenVersion: user.tokenVersion ?? 0 },
       {
         secret: this.configService.getOrThrow<string>('auth.refreshTokenSecret'),
         expiresIn: this.configService.get<string>('auth.refreshTokenExpiresIn', '30d') as SignOptions['expiresIn'],
