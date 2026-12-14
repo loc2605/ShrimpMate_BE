@@ -1,6 +1,11 @@
-import { IsBoolean, IsNumber, IsOptional, IsString, IsUUID } from 'class-validator';
+import { IsBoolean, IsNumber, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 
 export class RecordTelemetryDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  messageId?: string;
+
   @IsOptional()
   @IsUUID()
   deviceId?: string;

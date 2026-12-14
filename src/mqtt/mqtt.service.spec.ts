@@ -221,8 +221,83 @@ describe('MqttService heartbeat offline LWT handling', () => {
       'pond-1',
       expect.objectContaining({ deviceId: 'dev-1', temperatureC: 29.5 }),
       undefined,
-      { deviceUid: 'ESP32-01', skipDeviceHeartbeat: true },
+      { deviceUid: 'ESP32-01', skipDeviceHeartbeat: true, skipThresholdCheck: false },
     );
     expect(eventsGateway.broadcastTelemetry).not.toHaveBeenCalled();
+  });
+
+  it('preserves MAINTENANCE status and skips threshold checks for telemetry from maintenance devices', async () => {
+    const maintDevice = {
+      id: 'dev-maint-1',
+      deviceUid: 'ESP32-MAINT',
+      pondId: 'pond-1',
+      status: DeviceStatus.MAINTENANCE,
+      lastSeenAt: new Date(),
+    };
+    deviceRepository.findOne.mockResolvedValueOnce(maintDevice);
+
+    await (service as any).processTelemetryMessage('shrimpmate/telemetry/ESP32-MAINT', {
+      dissolvedOxygenMgL: 2.1,
+    });
+
+    expect(maintDevice.status).toBe(DeviceStatus.MAINTENANCE);
+    expect(deviceRepository.update).toHaveBeenCalledWith(
+      'dev-maint-1',
+      expect.objectContaining({ lastSeenAt: expect.any(Date) }),
+    );
+    expect(deviceRepository.update).not.toHaveBeenCalledWith(
+      'dev-maint-1',
+      expect.objectContaining({ status: DeviceStatus.ONLINE }),
+    );
+    expect(telemetryService.recordTelemetry).toHaveBeenCalledWith(
+      'pond-1',
+      expect.objectContaining({ deviceId: 'dev-maint-1', dissolvedOxygenMgL: 2.1 }),
+      undefined,
+      { deviceUid: 'ESP32-MAINT', skipDeviceHeartbeat: true, skipThresholdCheck: true },
+    );
+  });
+
+  it('publishes application-level telemetry ACK (stored / duplicate) when messageId is present', async () => {
+    const publishMock = jest.fn((_topic, _msg, _opts, cb) => cb?.(null));
+    (service as any).client = { publish: publishMock };
+    (service as any).isConnected = true;
+
+    deviceRepository.findOne.mockResolvedValue({
+      id: 'dev-1',
+      deviceUid: 'ESP32-01',
+      pondId: 'pond-1',
+      status: DeviceStatus.ONLINE,
+      lastSeenAt: new Date(),
+    });
+    (telemetryService.recordTelemetry as jest.Mock)
+      .mockResolvedValueOnce({ id: 'reading-1', duplicate: false, ingestStatus: 'stored' })
+      .mockResolvedValueOnce({ id: 'reading-1', duplicate: true, ingestStatus: 'duplicate' });
+
+    await (service as any).processTelemetryMessage('shrimpmate/telemetry/ESP32-01', {
+      messageId: 'msg-101',
+      temperatureC: 29.5,
+      isBuffered: true,
+    });
+    await (service as any).processTelemetryMessage('shrimpmate/telemetry/ESP32-01', {
+      messageId: 'msg-101',
+      temperatureC: 29.5,
+      isBuffered: true,
+    });
+
+    expect(publishMock).toHaveBeenCalledTimes(2);
+    expect(publishMock).toHaveBeenNthCalledWith(
+      1,
+      'shrimpmate/devices/ESP32-01/telemetry/ack',
+      expect.stringContaining('"status":"stored"'),
+      { qos: 1 },
+      expect.any(Function),
+    );
+    expect(publishMock).toHaveBeenNthCalledWith(
+      2,
+      'shrimpmate/devices/ESP32-01/telemetry/ack',
+      expect.stringContaining('"status":"duplicate"'),
+      { qos: 1 },
+      expect.any(Function),
+    );
   });
 });

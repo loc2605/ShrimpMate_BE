@@ -1,4 +1,5 @@
 export interface MqttTelemetryPayload {
+  messageId?: string;
   deviceUid?: string;
   pondId?: string;
   measuredAt?: string;
@@ -48,6 +49,14 @@ export interface MqttHeartbeatPayload {
   timestamp: string;
 }
 
+export interface MqttTelemetryAckPayload {
+  deviceUid: string;
+  messageId: string;
+  status: 'stored' | 'duplicate';
+  readingId?: string;
+  timestamp: string;
+}
+
 export const MQTT_TOPICS = {
   TELEMETRY_WILDCARD: 'shrimpmate/telemetry/+',
   POND_DEVICE_TELEMETRY_WILDCARD: 'shrimpmate/ponds/+/devices/+/telemetry',
@@ -60,4 +69,5 @@ export const MQTT_TOPICS = {
   feederAck: (deviceUid: string) => `shrimpmate/devices/${deviceUid}/feeder/ack`,
   heartbeat: (deviceUid: string) => `shrimpmate/devices/${deviceUid}/heartbeat`,
   telemetry: (deviceUid: string) => `shrimpmate/telemetry/${deviceUid}`,
+  telemetryAck: (deviceUid: string) => `shrimpmate/devices/${deviceUid}/telemetry/ack`,
 };

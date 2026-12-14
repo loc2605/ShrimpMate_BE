@@ -26,17 +26,34 @@ export class TelemetryService {
     pondId: string,
     dto: RecordTelemetryDto,
     user?: User,
-    options?: { deviceUid?: string; skipDeviceHeartbeat?: boolean },
+    options?: { deviceUid?: string; skipDeviceHeartbeat?: boolean; skipThresholdCheck?: boolean },
   ) {
     await this.ensurePondExists(pondId);
     if (user) {
       await this.pondAccessService.ensureCanAccess(user, pondId);
     }
 
+    const messageId = dto.messageId?.trim() || null;
+    if (messageId) {
+      const existing = await this.readingRepository.findOne({
+        where: dto.deviceId ? { deviceId: dto.deviceId, messageId } : { pondId, messageId },
+      });
+      if (existing) {
+        return {
+          ...existing,
+          duplicate: true,
+          ingestStatus: 'duplicate' as const,
+          violationsCount: 0,
+          violations: [],
+        };
+      }
+    }
+
     const isBuffered = Boolean(dto.isBuffered);
     const reading = this.readingRepository.create({
       pondId,
       deviceId: dto.deviceId ?? null,
+      messageId,
       ph: dto.ph ?? null,
       dissolvedOxygenMgL: dto.dissolvedOxygenMgL ?? null,
       temperatureC: dto.temperatureC ?? null,
@@ -58,12 +75,14 @@ export class TelemetryService {
       ...(options?.deviceUid ? { deviceUid: options.deviceUid } : {}),
     });
 
-    // XỬ LÝ GÓI TIN ĐỆM GỬI BÙ (isBuffered = true):
+    // XỬ LÝ GÓI TIN ĐỆM GỬI BÙ (isBuffered = true) HOẶC THIẾT BỊ ĐANG BẢO TRÌ:
     // Vẫn lưu vào CSDL cho biểu đồ & chuỗi thời gian, nhưng BỎ QUA kiểm tra ngưỡng cảnh báo tức thời
-    // để tránh dữ liệu đo cũ gửi bù làm sai lệch quyết định cho ăn hoặc gây bão cảnh báo giả!
-    if (isBuffered) {
+    // để tránh dữ liệu đo cũ gửi bù hoặc đầu dò đang hiệu chuẩn/bảo trì gây bão cảnh báo giả!
+    if (isBuffered || options?.skipThresholdCheck) {
       return {
         ...saved,
+        duplicate: false,
+        ingestStatus: 'stored' as const,
         violationsCount: 0,
         violations: [],
       };
@@ -76,6 +95,8 @@ export class TelemetryService {
 
     return {
       ...saved,
+      duplicate: false,
+      ingestStatus: 'stored' as const,
       violationsCount: violations.length,
       violations: violations.map((v) => ({
         parameter: v.parameter,

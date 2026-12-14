@@ -5,6 +5,7 @@ import { Pond } from './pond.entity';
 @Entity('telemetry_readings')
 @Index(['pondId', 'measuredAt'])
 @Index(['deviceId', 'measuredAt'])
+@Index(['deviceId', 'messageId'])
 export class TelemetryReading {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -52,4 +53,7 @@ export class TelemetryReading {
 
   @Column({ name: 'is_buffered', type: 'boolean', default: false })
   isBuffered!: boolean;
+
+  @Column({ name: 'message_id', type: 'varchar', length: 128, nullable: true })
+  messageId!: string | null;
 }

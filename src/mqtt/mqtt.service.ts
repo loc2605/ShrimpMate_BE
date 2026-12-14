@@ -15,6 +15,7 @@ import {
   MqttFeederCommandPayload,
   MqttFeederStatusPayload,
   MqttHeartbeatPayload,
+  MqttTelemetryAckPayload,
   MqttTelemetryPayload,
 } from './mqtt.types';
 
@@ -207,17 +208,26 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     }
 
     let device: Device | null = null;
+    let isMaintenance = false;
     const receivedAt = new Date();
     if (deviceUid) {
       device = await this.deviceRepository.findOne({ where: { deviceUid } });
       if (device) {
+        isMaintenance = device.status === DeviceStatus.MAINTENANCE;
         const wasOffline = device.status === DeviceStatus.OFFLINE;
         device.lastSeenAt = receivedAt;
-        device.status = DeviceStatus.ONLINE;
-        await this.deviceRepository.update(device.id, {
-          lastSeenAt: receivedAt,
-          status: DeviceStatus.ONLINE,
-        });
+
+        if (isMaintenance) {
+          await this.deviceRepository.update(device.id, {
+            lastSeenAt: receivedAt,
+          });
+        } else {
+          device.status = DeviceStatus.ONLINE;
+          await this.deviceRepository.update(device.id, {
+            lastSeenAt: receivedAt,
+            status: DeviceStatus.ONLINE,
+          });
+        }
 
         if (!pondId && device.pondId) {
           pondId = device.pondId;
@@ -250,9 +260,10 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    await this.telemetryService.recordTelemetry(
+    const ingestResult = await this.telemetryService.recordTelemetry(
       pondId,
       {
+        messageId: data.messageId,
         deviceId: device?.id,
         ph: data.ph,
         dissolvedOxygenMgL: data.dissolvedOxygenMgL,
@@ -266,8 +277,22 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
         rawData: normalizedTimestamp.rawData,
       },
       undefined,
-      { deviceUid, skipDeviceHeartbeat: Boolean(device) },
+      {
+        deviceUid,
+        skipDeviceHeartbeat: Boolean(device),
+        skipThresholdCheck: isMaintenance,
+      },
     );
+
+    if (data.messageId && deviceUid) {
+      await this.publishTelemetryAck(deviceUid, {
+        deviceUid,
+        messageId: data.messageId,
+        status: ingestResult?.duplicate ? 'duplicate' : 'stored',
+        readingId: ingestResult?.id,
+        timestamp: new Date().toISOString(),
+      });
+    }
 
     const rawData = data.rawData ?? {};
     const formatValue = (value: unknown, fractionDigits: number): string =>
@@ -450,6 +475,24 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       status: device.status,
       lastSeenAt: device.lastSeenAt,
       rssi: data.rssi,
+    });
+  }
+
+  async publishTelemetryAck(deviceUid: string, payload: MqttTelemetryAckPayload): Promise<boolean> {
+    if (!this.client || !this.isConnected) {
+      return false;
+    }
+
+    const topic = MQTT_TOPICS.telemetryAck(deviceUid);
+    return new Promise<boolean>((resolve) => {
+      this.client?.publish(topic, JSON.stringify(payload), { qos: 1 }, (err) => {
+        if (err) {
+          this.logger.warn(`[MQTT] Gửi telemetry ACK thất bại tới ${topic}: ${err.message}`);
+          resolve(false);
+        } else {
+          resolve(true);
+        }
+      });
     });
   }
 
