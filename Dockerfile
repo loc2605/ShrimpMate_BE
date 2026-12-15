@@ -1,5 +1,5 @@
 # Multi-stage Dockerfile for ShrimpMate Core Backend (NestJS + TypeScript)
-FROM node:22-alpine AS builder
+FROM node:24-alpine AS builder
 
 WORKDIR /app
 
@@ -11,7 +11,7 @@ COPY src ./src
 RUN npm run build
 
 # Production runtime image
-FROM node:22-alpine AS runner
+FROM node:24-alpine AS runner
 
 RUN apk add --no-cache curl tzdata
 
