@@ -142,8 +142,52 @@ constexpr char MQTT_PASSWORD[] = "<MQTT_ESP32_PASS trong .env.prod>";
   git checkout <commit_an_toan_truoc_do>
   bash deploy/scripts/deploy.sh backend
   ```
-- **Phục hồi dữ liệu PostgreSQL từ bản sao lưu:**
+- **Phục hồi dữ liệu PostgreSQL từ bản sao lưu cục bộ:**
   ```bash
   gunzip -c /opt/shrimpmate/backups/shrimpmate_YYYYMMDD_HHMMSS.sql.gz | \
     docker compose --env-file /opt/shrimpmate/ShrimpMate_BE/deploy/.env.prod -f /opt/shrimpmate/ShrimpMate_BE/deploy/docker-compose.prod.yml exec -T postgres psql -U shrimpmate -d shrimpmate
   ```
+
+---
+
+## 8. Backup tự động lên Google Cloud Storage (GCS) & Snapshot ổ đĩa
+
+Mặc định `backup-db.sh` chạy lúc `02:30` sáng hằng ngày và lưu file `.sql.gz` trên ổ đĩa nội bộ VPS (giữ 14 ngày). Để tránh mất dữ liệu khi VM gặp sự cố, nên bật thêm **2 lớp bảo vệ ngoài VM**:
+
+### 8.1. Tạo Bucket GCS & Gắn quyền cho VM (không cần lưu key mật khẩu)
+1. Khi tạo (hoặc chỉnh sửa lúc đang Stop) VM `shrimpmate-prod` trong **Compute Engine**, tại mục **Identity and API access → Access scopes**, chọn **Allow full access to all Cloud APIs** (hoặc **Read Write** cho **Storage**).
+2. Kiểm tra Service Account gắn với VM (mặc định dạng `<PROJECT_NUMBER>-compute@developer.gserviceaccount.com`).
+3. Vào **Cloud Storage → Buckets → Create**:
+   - **Name**: ví dụ `shrimpmate-db-backups-<project-id>` (tên duy nhất toàn cầu).
+   - **Location type**: Region → **`asia-southeast1` (Singapore)** (cùng region với VM để miễn phí egress nội vùng và tốc độ cao).
+   - **Storage class**: `Standard`.
+   - **Access control**: Giữ bật **Enforce public access prevention on this bucket** + **Uniform**.
+4. Vào tab **Permissions** của bucket vừa tạo → **Grant Access**:
+   - **New principals**: dán email Service Account của VM.
+   - **Role**: `Storage Object User` (`roles/storage.objectUser`).
+5. Vào tab **Lifecycle → Add a rule** để tự dọn file cũ tiết kiệm chi phí:
+   - **Action**: `Delete object`
+   - **Object conditions**: `Age` = `30` days (tự động xóa bản backup quá 30 ngày trên GCS).
+
+### 8.2. Kích hoạt Upload GCS trong `.env.prod` & Kiểm thử ngay
+1. Mở `/opt/shrimpmate/ShrimpMate_BE/deploy/.env.prod` trên VPS và điền tên bucket:
+   ```env
+   GCS_BACKUP_BUCKET=shrimpmate-db-backups-<project-id>
+   GCS_BACKUP_PREFIX=shrimpmate-db
+   ```
+2. Chạy thử ngay script backup và kiểm tra file đã lên bucket chưa:
+   ```bash
+   bash /opt/shrimpmate/ShrimpMate_BE/deploy/scripts/backup-db.sh
+   gcloud storage ls gs://shrimpmate-db-backups-<project-id>/shrimpmate-db/
+   ```
+3. **Phục hồi trực tiếp từ một bản backup trên GCS:**
+   ```bash
+   gcloud storage cp gs://shrimpmate-db-backups-<project-id>/shrimpmate-db/shrimpmate_YYYYMMDD_HHMMSS.sql.gz - | gunzip | \
+     docker compose --env-file /opt/shrimpmate/ShrimpMate_BE/deploy/.env.prod -f /opt/shrimpmate/ShrimpMate_BE/deploy/docker-compose.prod.yml exec -T postgres psql -U shrimpmate -d shrimpmate
+   ```
+
+### 8.3. Bật thêm Lịch Snapshot Ổ đĩa (Disk Snapshot Schedule)
+Ngoài backup SQL, bạn có thể tạo thêm snapshot toàn bộ ổ đĩa 30 GB của VM (phòng trường hợp lỗi hệ điều hành hoặc cấu hình):
+1. Vào **Compute Engine → Storage → Snapshots → Snapshot schedules → Create snapshot schedule**.
+2. **Region**: `asia-southeast1` | **Schedule frequency**: `Weekly` (hoặc `Daily` giữ tối đa 7 snapshot).
+3. Vào **Compute Engine → Storage → Disks** → chọn ổ đĩa của `shrimpmate-prod` → **Edit** → gắn **Snapshot schedule** vừa tạo.

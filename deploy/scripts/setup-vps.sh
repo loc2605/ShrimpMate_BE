@@ -157,6 +157,9 @@ ESMS_API_KEY=
 ESMS_SECRET_KEY=
 ESMS_BRANDNAME=Baotrixemay
 ESMS_SMS_TYPE=2
+
+GCS_BACKUP_BUCKET=
+GCS_BACKUP_PREFIX=shrimpmate-db
 EOF
   chmod 600 "${ENV_FILE}"
   echo "Generated ${ENV_FILE} for VPS_IP=${VPS_IP}"
@@ -190,7 +193,8 @@ echo "  MQTT    : ${VPS_IP}:1883 (user=${MQTT_ESP32_USER})"
 echo "  Env file: ${ENV_FILE}"
 echo ""
 echo "Next steps:"
-echo "  1. Review/update SMTP & ESMS keys in ${ENV_FILE} if needed."
+echo "  1. Review/update SMTP, ESMS, and GCS_BACKUP_BUCKET in ${ENV_FILE} if needed."
+echo "     (On GCP Ubuntu VMs, gcloud CLI is pre-installed so GCS uploads use the VM Service Account without static keys.)"
 echo "  2. Start the full production stack:"
 echo "     bash ${DEPLOY_DIR}/scripts/deploy.sh all"
 echo "  3. After verifying first login, set ENABLE_INITIAL_USER_SEED=false in ${ENV_FILE}"
