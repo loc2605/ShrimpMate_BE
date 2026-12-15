@@ -11,14 +11,21 @@ import { seedUserData } from './database/seeds/user.seed';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  const rawCorsOrigins = process.env.CORS_ORIGINS?.trim();
+  const corsOrigin = rawCorsOrigins
+    ? rawCorsOrigins
+        .split(',')
+        .map((origin) => origin.trim())
+        .filter(Boolean)
+    : true;
   app.enableCors({
-    origin: true,
+    origin: corsOrigin,
     credentials: true,
   });
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }));
 
   const dataSource = app.get(DataSource);
-  if (process.env.NODE_ENV !== 'production') {
+  if (process.env.NODE_ENV !== 'production' || process.env.ENABLE_INITIAL_USER_SEED === 'true') {
     await seedUserData(dataSource);
   }
   await seedFarmPondData(dataSource);

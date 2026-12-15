@@ -42,6 +42,8 @@ lerna-debug.log*
 .env.test.local
 .env.production.local
 .env.local
+deploy/.env.prod
+docker/mosquitto/config/passwd
 
 # temp directory
 .temp

@@ -1,0 +1,232 @@
+services:
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    container_name: shrimpmate-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - shrimpmate_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  redis:
+    image: redis:7-alpine
+    container_name: shrimpmate-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - shrimpmate_internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: shrimpmate-mosquitto
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    volumes:
+      - ../docker/mosquitto/config:/mosquitto/config
+      - mosquitto_data:/mosquitto/data
+    networks:
+      - shrimpmate_internal
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 1883 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  ai:
+    build:
+      context: ../../ShrimpMate_AI
+      dockerfile: Dockerfile
+    image: shrimpmate-ai:prod
+    container_name: shrimpmate-ai
+    restart: unless-stopped
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8000
+      CORS_ORIGINS: "https://${APP_DOMAIN}"
+      MODEL_DIR: /app/weights
+      TIMEZONE: Asia/Ho_Chi_Minh
+      TZ: Asia/Ho_Chi_Minh
+    volumes:
+      - ../../ShrimpMate_AI/weights:/app/weights:ro
+    networks:
+      - shrimpmate_internal
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 25s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  backend:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: shrimpmate-be:prod
+    container_name: shrimpmate-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mosquitto:
+        condition: service_healthy
+      ai:
+        condition: service_healthy
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: ${PORT:-3000}
+      TZ: Asia/Ho_Chi_Minh
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      DB_POOL_MAX: 20
+      DB_POOL_IDLE_TIMEOUT_MS: 30000
+      DB_POOL_CONNECTION_TIMEOUT_MS: 5000
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      MQTT_BROKER_URL: mqtt://${MQTT_BE_USER}:${MQTT_BE_PASS}@mosquitto:1883
+      AI_ENGINE_URL: http://ai:8000
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1d}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-30d}
+      CORS_ORIGINS: "https://${APP_DOMAIN}"
+      ENABLE_INITIAL_USER_SEED: ${ENABLE_INITIAL_USER_SEED:-false}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@shrimpmate.local}
+      SEED_ADMIN_PHONE: ${SEED_ADMIN_PHONE:-0901000001}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+      SEED_MANAGER_EMAIL: ${SEED_MANAGER_EMAIL:-manager@shrimpmate.local}
+      SEED_MANAGER_PHONE: ${SEED_MANAGER_PHONE:-0901000002}
+      SEED_MANAGER_PASSWORD: ${SEED_MANAGER_PASSWORD:-}
+      SEED_FARMER_EMAIL: ${SEED_FARMER_EMAIL:-farmer@shrimpmate.local}
+      SEED_FARMER_PHONE: ${SEED_FARMER_PHONE:-0901000003}
+      SEED_FARMER_PASSWORD: ${SEED_FARMER_PASSWORD:-}
+      OTP_EXPIRES_IN_MINUTES: ${OTP_EXPIRES_IN_MINUTES:-5}
+      OTP_REQUEST_COOLDOWN_SECONDS: ${OTP_REQUEST_COOLDOWN_SECONDS:-60}
+      OTP_MAX_ATTEMPTS: ${OTP_MAX_ATTEMPTS:-5}
+      ALERT_EMAIL_COOLDOWN_CRITICAL_SECONDS: ${ALERT_EMAIL_COOLDOWN_CRITICAL_SECONDS:-60}
+      ALERT_EMAIL_COOLDOWN_WARNING_SECONDS: ${ALERT_EMAIL_COOLDOWN_WARNING_SECONDS:-600}
+      FEEDING_RUNNING_TIMEOUT_MINUTES: ${FEEDING_RUNNING_TIMEOUT_MINUTES:-30}
+      DEVICE_STALE_TIMEOUT_MINUTES: ${DEVICE_STALE_TIMEOUT_MINUTES:-15}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-noreply@shrimpmate.local}
+      ESMS_API_KEY: ${ESMS_API_KEY:-}
+      ESMS_SECRET_KEY: ${ESMS_SECRET_KEY:-}
+      ESMS_BRANDNAME: ${ESMS_BRANDNAME:-Baotrixemay}
+      ESMS_SMS_TYPE: ${ESMS_SMS_TYPE:-2}
+    networks:
+      - shrimpmate_internal
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  web:
+    build:
+      context: ../../ShrimpMate_Web
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: https://${API_DOMAIN}
+        VITE_API_TIMEOUT: 15000
+    image: shrimpmate-web:prod
+    container_name: shrimpmate-web
+    restart: unless-stopped
+    networks:
+      - shrimpmate_internal
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: shrimpmate-caddy
+    restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN}
+      API_DOMAIN: ${API_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - shrimpmate_internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  shrimpmate_internal:
+    driver: bridge
+
+volumes:
+  pg_data:
+  redis_data:
+  mosquitto_data:
+  caddy_data:
+  caddy_config:
