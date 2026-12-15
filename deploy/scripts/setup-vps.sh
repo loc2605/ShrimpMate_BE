@@ -175,10 +175,12 @@ set +a
 
 MOSQ_CFG_DIR="${INSTALL_DIR}/ShrimpMate_BE/docker/mosquitto/config"
 PASSWD_FILE="${MOSQ_CFG_DIR}/passwd"
+chmod 755 "${MOSQ_CFG_DIR}"
 touch "${PASSWD_FILE}"
-chmod 600 "${PASSWD_FILE}"
 docker run --rm -v "${MOSQ_CFG_DIR}:/mosquitto/config" eclipse-mosquitto:2 \
   sh -c "mosquitto_passwd -b -c /mosquitto/config/passwd '${MQTT_BE_USER}' '${MQTT_BE_PASS}' && mosquitto_passwd -b /mosquitto/config/passwd '${MQTT_ESP32_USER}' '${MQTT_ESP_PASS}'"
+chown 1883:1883 "${PASSWD_FILE}"
+chmod 0700 "${PASSWD_FILE}"
 
 echo "==> [7/7] Registering daily PostgreSQL backup cronjob (02:30 ICT)..."
 CRON_CMD="30 2 * * * /bin/bash ${DEPLOY_DIR}/scripts/backup-db.sh >> /var/log/shrimpmate-backup.log 2>&1"
