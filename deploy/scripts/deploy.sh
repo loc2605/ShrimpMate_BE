@@ -3,7 +3,12 @@ set -euo pipefail
 
 # ==============================================================================
 # ShrimpMate Production Deploy & Smoke-Check Script
-# Usage: bash deploy.sh [all|backend|web|ai]
+# Usage: bash deploy.sh [all|all-with-ai|backend|web|ai]
+#   - all         : Pull & deploy core stack (DB, Redis, Mosquitto, BE, Web, Caddy)
+#                   without requiring AI container (BE runs safely in HEURISTIC_FALLBACK)
+#   - all-with-ai : Pull & deploy full stack including AI Microservice
+#   - backend|web : Rollout single service without touching other containers
+#   - ai          : Pull & deploy AI Microservice (--profile ai) and attach to stack
 # ==============================================================================
 
 TARGET="${1:-all}"
@@ -40,10 +45,16 @@ pull_repo() {
 case "${TARGET}" in
   all)
     pull_repo "ShrimpMate_BE"
+    pull_repo "ShrimpMate_Web"
+    echo "==> Building and starting core production stack (BE + Web + Infra)..."
+    dc up -d --build
+    ;;
+  all-with-ai)
+    pull_repo "ShrimpMate_BE"
     pull_repo "ShrimpMate_AI"
     pull_repo "ShrimpMate_Web"
-    echo "==> Building and starting full production stack..."
-    dc up -d --build --remove-orphans
+    echo "==> Building and starting full production stack (including AI)..."
+    dc --profile ai up -d --build
     ;;
   backend)
     pull_repo "ShrimpMate_BE"
@@ -57,24 +68,29 @@ case "${TARGET}" in
     ;;
   ai)
     pull_repo "ShrimpMate_AI"
-    echo "==> Rebuilding and rolling out ai..."
-    dc up -d --build --no-deps ai
+    echo "==> Rebuilding and rolling out AI microservice..."
+    dc --profile ai up -d --build --no-deps ai
     ;;
   *)
-    echo "Usage: bash deploy.sh [all|backend|web|ai]"
+    echo "Usage: bash deploy.sh [all|all-with-ai|backend|web|ai]"
     exit 1
     ;;
 esac
 
 echo "==> Waiting for services to pass healthchecks..."
 sleep 10
-dc ps
+dc --profile ai ps
 
 echo "==> Running internal healthchecks..."
-dc exec -T ai curl -fsS http://localhost:8000/health
-echo ""
 dc exec -T backend curl -fsS http://localhost:3000/health
 echo ""
+
+if [ "${TARGET}" = "ai" ] || [ "${TARGET}" = "all-with-ai" ] || docker ps --format '{{.Names}}' | grep -qx 'shrimpmate-ai'; then
+  dc --profile ai exec -T ai curl -fsS http://localhost:8000/health
+  echo ""
+else
+  echo "INFO: shrimpmate-ai is not enabled yet (Backend runs in HEURISTIC_FALLBACK). Run 'bash deploy.sh ai' later to enable it."
+fi
 
 echo "==> Running external HTTPS smoke checks..."
 curl -fsS -k "https://${API_DOMAIN}/health" || true

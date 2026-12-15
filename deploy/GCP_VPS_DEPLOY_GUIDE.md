@@ -65,8 +65,12 @@ Script `setup-vps.sh` sẽ tự động thực hiện:
 ## 4. Khởi chạy lần đầu & Khóa seed tài khoản
 
 ```bash
+# Mặc định deploy khối cốt lõi: PostgreSQL/TimescaleDB, Redis, Mosquitto, Backend, Web, Caddy
+# (Backend tự vận hành ổn định ở chế độ HEURISTIC_FALLBACK khi chưa bật container AI)
 bash /opt/shrimpmate/ShrimpMate_BE/deploy/scripts/deploy.sh all
 ```
+
+> **Kích hoạt dịch vụ AI (tùy chọn, có thể bật ngay hoặc sau này):** Khi đã sẵn sàng chạy mô hình XGBoost/TreeSHAP, chạy `bash /opt/shrimpmate/ShrimpMate_BE/deploy/scripts/deploy.sh ai` (hoặc push code lên `ShrimpMate_AI` để GitHub Actions tự chạy lệnh này). Backend tự động kết nối `http://ai:8000` mà không cần khởi động lại.
 
 Sau khi các container lên `healthy` và đăng nhập thử thành công trên `https://app.<VPS_IP>.nip.io`:
 

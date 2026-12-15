@@ -67,6 +67,7 @@ services:
         max-file: "3"
 
   ai:
+    profiles: ["ai"]
     build:
       context: ../../ShrimpMate_AI
       dockerfile: Dockerfile
@@ -109,8 +110,6 @@ services:
       redis:
         condition: service_healthy
       mosquitto:
-        condition: service_healthy
-      ai:
         condition: service_healthy
     environment:
       NODE_ENV: ${NODE_ENV:-production}
